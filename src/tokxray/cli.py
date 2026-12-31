@@ -13,6 +13,7 @@ from tokxray.demo import generate_demo_sessions
 from tokxray.html_report import render_html_report
 from tokxray.parser import discover_jsonl_files, parse_jsonl_file
 from tokxray.pricing import RATE_CATALOG, resolve_rate
+from tokxray.webui import serve_ui
 
 
 def _print_reports_text(reports: list[SessionReport]) -> None:
@@ -155,6 +156,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("--json", action="store_true", help="Emit structured JSON.")
     p_cmp.add_argument("--markdown", action="store_true", help="Emit Markdown diff table.")
     _add_pricing_args(p_cmp)
+
+    p_ui = sub.add_parser("ui", help="Launch loopback-only (127.0.0.1) strict-CSP interactive local dashboard.")
+    p_ui.add_argument("paths", nargs="*", help="JSONL files or directories (or use --demo).")
+    p_ui.add_argument("--demo", action="store_true", help="Load built-in synthetic demo sessions into a temp folder.")
+    p_ui.add_argument("--port", type=int, default=8765, help="Loopback port on 127.0.0.1 (default: 8765).")
+    p_ui.add_argument("--limit", type=int, default=20, help="Max sessions to load (default: 20).")
+    p_ui.add_argument("--no-open", action="store_true", help="Do not auto-open browser tab.")
+    _add_pricing_args(p_ui)
     return parser
 
 
@@ -267,6 +276,40 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  Candidate (B): {c['session_id']}  turns={c['turns']}  cost=${c['cost_usd']:.3f}  hit={c['cache_hit_pct']:.1f}%  breaks={c['cache_breaks']}")
             print(f"  Delta (B - A): {d['cost_usd']:+.3f} ({d['cost_pct']:+.1f}%) | cache_hit {d['cache_hit_pp']:+.1f} pp | breaks {d['cache_breaks']:+d}")
         return 0
+
+    if args.cmd == "ui":
+        import tempfile
+
+        if args.demo:
+            tmp_ctx = tempfile.TemporaryDirectory(prefix="tokxray-ui-demo-")
+            files = generate_demo_sessions(Path(tmp_ctx.name))
+        else:
+            tmp_ctx = None
+            targets = [Path(p).expanduser() for p in args.paths]
+            files = discover_jsonl_files(targets, limit=args.limit)
+        try:
+            pairs = []
+            for f in files:
+                sess = parse_jsonl_file(f)
+                if not sess.turns:
+                    continue
+                rep = analyze_session(
+                    sess,
+                    preset=args.preset,
+                    in_price=args.in_price,
+                    cache_price=args.cache_price,
+                    cache_write_price=args.cache_write_price,
+                    out_price=args.out_price,
+                )
+                pairs.append((sess, rep))
+            if not pairs:
+                print("No valid JSONL sessions found. Try `tokxray ui --demo`.", file=sys.stderr)
+                return 1
+            serve_ui(pairs, port=args.port, open_browser=not args.no_open)
+            return 0
+        finally:
+            if tmp_ctx is not None:
+                tmp_ctx.cleanup()
 
     parser.print_help()
     return 0

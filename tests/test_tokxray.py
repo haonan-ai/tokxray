@@ -192,6 +192,20 @@ class TestTokxrayCore(unittest.TestCase):
         self.assertEqual(diff["delta"]["verdict"], "CHEAPER")
         self.assertLess(diff["delta"]["cost_pct"], -80.0)
 
+    def test_webui_payload_builder_is_strict_and_complete(self) -> None:
+        from tokxray.webui import build_ui_payload
+
+        with tempfile.TemporaryDirectory() as td:
+            files = generate_demo_sessions(Path(td))
+            pairs = []
+            for f in files:
+                s = parse_jsonl_file(f)
+                pairs.append((s, analyze_session(s)))
+            payload = build_ui_payload(pairs)
+            self.assertEqual(len(payload["sessions"]), 3)
+            self.assertIn("sonnet", payload["rates"])
+            self.assertGreaterEqual(len(payload["sessions"][0]["whatif"]), 8)
+
 
 if __name__ == "__main__":
     unittest.main()

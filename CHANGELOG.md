@@ -2,6 +2,11 @@
 
 All notable changes to `tokxray` will be documented in this file.
 
+## [0.3.0] - 2026-12-31
+
+### Added
+- **`tokxray ui`** (`tokxray.webui`): 100% loopback-only (`127.0.0.1`), strict-CSP interactive local web dashboard (`tokxray ui --demo` or `tokxray ui ./logs`) featuring live pricing-tier re-calculation, USD/CNY toggle, per-turn SVG cache-break charts, Top-5 $O(N^2)$ amplifier table, and interactive What-If Multi-Provider Matrix.
+
 ## [0.2.0] - 2026-12-31
 
 ### Added
