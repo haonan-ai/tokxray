@@ -1,0 +1,63 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tokxray"
+version = "0.1.0"
+description = "Zero-dependency local-first Coding Agent token economics X-Ray: pinpoint O(N^2) context explosions, prompt-cache breaks, hidden reasoning-token inflation, and noisy tool-output amplification in JSONL session logs."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+  {name = "haonan-ai", email = "100451453+haonan-ai@users.noreply.github.com"}
+]
+requires-python = ">=3.10"
+keywords = [
+  "llm",
+  "ai-agents",
+  "claude-code",
+  "codex",
+  "token-economics",
+  "prompt-caching",
+  "cost-analysis",
+  "observability",
+  "jsonl",
+  "cli",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Quality Assurance",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = []
+
+[project.scripts]
+tokxray = "tokxray.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/haonan-ai/tokxray"
+Repository = "https://github.com/haonan-ai/tokxray"
+Issues = "https://github.com/haonan-ai/tokxray/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+tokxray = ["py.typed"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["E501"]

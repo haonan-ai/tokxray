@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Lint with ruff
+        run: pip install ruff && ruff check src tests
+      - name: Run unit & adversarial tests
+        run: PYTHONPATH=src python3 -W error -m unittest discover -s tests -v
+      - name: CLI smoke check
+        run: |
+          PYTHONPATH=src python3 -m tokxray --version
+          PYTHONPATH=src python3 -m tokxray sim --turns 30 --json > /dev/null
+          PYTHONPATH=src python3 -m tokxray demo --out-dir /tmp/tx-demo --html /tmp/tx-report.html
+          test -s /tmp/tx-report.html
