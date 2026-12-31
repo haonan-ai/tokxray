@@ -11,7 +11,7 @@ from tokxray import __version__
 from tokxray.analyzer import SessionReport, analyze_session, compare_sessions, simulate_economics, whatif_matrix
 from tokxray.demo import generate_demo_sessions
 from tokxray.html_report import render_html_report
-from tokxray.parser import discover_jsonl_files, parse_jsonl_file
+from tokxray.parser import discover_jsonl_files, parse_jsonl_file, parse_jsonl_lines
 from tokxray.pricing import RATE_CATALOG, resolve_rate
 from tokxray.webui import serve_ui
 
@@ -254,6 +254,38 @@ def main(argv: list[str] | None = None) -> int:
         return _run_analysis(files, args)
 
     if args.cmd == "xray":
+        if args.paths == ["-"]:
+            from datetime import datetime, timezone
+
+            sess = parse_jsonl_lines(sys.stdin.read().splitlines(), session_id="stdin", source_label="stdin")
+            if not sess.turns:
+                print("Parsed 0 valid turns from stdin.", file=sys.stderr)
+                return 1
+            rep = analyze_session(
+                sess,
+                preset=args.preset,
+                in_price=args.in_price,
+                cache_price=args.cache_price,
+                cache_write_price=args.cache_write_price,
+                out_price=args.out_price,
+                budget_usd=getattr(args, "budget", None),
+                min_cache_hit=getattr(args, "min_cache_hit", None),
+            )
+            html_out = getattr(args, "html", None)
+            if html_out:
+                out_path = Path(html_out)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(render_html_report([rep]), encoding="utf-8")
+            if getattr(args, "json", False):
+                print(json.dumps({"version": __version__, "sessions": [rep.to_dict()]}, ensure_ascii=False, indent=2))
+            elif getattr(args, "markdown", False):
+                _print_reports_markdown([rep])
+            elif getattr(args, "daily", False):
+                today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                _print_daily_rollup([(today, rep)])
+            else:
+                _print_reports_text([rep])
+            return 0 if rep.gate_passed else 2
         targets = [Path(p).expanduser() for p in args.paths]
         files = discover_jsonl_files(targets, limit=args.limit, since_days=args.since)
         return _run_analysis(files, args)

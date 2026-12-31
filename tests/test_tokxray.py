@@ -244,6 +244,120 @@ class TestTokxrayCore(unittest.TestCase):
             self.assertIn("Daily Rollup", p_daily.stdout)
             self.assertIn("sessions= 3", p_daily.stdout)
 
+    def test_codex_cli_rollout_jsonl_and_heartbeat_dedup(self) -> None:
+        lines = [
+            json.dumps({"type": "turn_context", "payload": {"model": "gpt-5-codex"}}),
+            json.dumps({
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "total_token_usage": {"input_tokens": 12000, "cached_input_tokens": 8000, "output_tokens": 500, "reasoning_output_tokens": 200},
+                        "last_token_usage": {"input_tokens": 12000, "cached_input_tokens": 8000, "output_tokens": 500, "reasoning_output_tokens": 200},
+                    },
+                },
+            }),
+            # Duplicate heartbeat snapshot with identical total_token_usage must be deduplicated
+            json.dumps({
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "total_token_usage": {"input_tokens": 12000, "cached_input_tokens": 8000, "output_tokens": 500, "reasoning_output_tokens": 200},
+                        "last_token_usage": {"input_tokens": 12000, "cached_input_tokens": 8000, "output_tokens": 500, "reasoning_output_tokens": 200},
+                    },
+                },
+            }),
+            json.dumps({
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "total_token_usage": {"input_tokens": 28000, "cached_input_tokens": 22000, "output_tokens": 900, "reasoning_output_tokens": 350},
+                        "last_token_usage": {"input_tokens": 16000, "cached_input_tokens": 14000, "output_tokens": 400, "reasoning_output_tokens": 150},
+                    },
+                },
+            }),
+        ]
+        sess = parse_jsonl_lines(lines, session_id="codex-rollout")
+        self.assertEqual(sess.model, "gpt-5-codex")
+        self.assertEqual(len(sess.turns), 2)
+        self.assertEqual(sess.deduped_chunks, 1)
+        self.assertEqual(sess.turns[0].cache_read, 8000)
+        self.assertEqual(sess.turns[0].reasoning_tokens, 200)
+        self.assertEqual(sess.turns[0].output_tokens, 300)
+        self.assertEqual(sess.turns[1].input_total, 16000)
+
+    def test_cline_ui_messages_and_gemini_cli_session_json_and_stdin(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cline_path = root / "ui_messages.json"
+            cline_path.write_text(
+                json.dumps([
+                    {"ts": 1, "type": "say", "say": "text", "text": "TOP_SECRET_USER_PROMPT_MUST_NOT_LEAK"},
+                    {
+                        "ts": 2,
+                        "type": "say",
+                        "say": "api_req_started",
+                        "text": json.dumps({"request": "SECRET_CODE", "tokensIn": 2000, "tokensOut": 400, "cacheWrites": 10000, "cacheReads": 0, "model": "claude-sonnet-4-5"}),
+                    },
+                    {
+                        "ts": 3,
+                        "type": "say",
+                        "say": "api_req_started",
+                        "text": json.dumps({"request": "SECRET_CODE_2", "tokensIn": 1500, "tokensOut": 300, "cacheWrites": 0, "cacheReads": 12000, "model": "claude-sonnet-4-5"}),
+                    },
+                ]),
+                encoding="utf-8",
+            )
+            gemini_path = root / "session-2026-12-31.json"
+            gemini_path.write_text(
+                json.dumps({
+                    "sessionId": "g-1",
+                    "messages": [
+                        {"type": "user", "content": "SECRET_GEMINI_PROMPT"},
+                        {"type": "gemini", "model": "gemini-2.5-pro", "tokens": {"input": 15000, "output": 500, "cached": 12000, "thoughts": 900}},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+
+            csess = parse_jsonl_file(cline_path)
+            self.assertEqual(len(csess.turns), 2)
+            self.assertEqual(csess.turns[1].cache_read, 12000)
+            crep_json = json.dumps(analyze_session(csess).to_dict())
+            self.assertNotIn("TOP_SECRET_USER_PROMPT", crep_json)
+            self.assertNotIn("SECRET_CODE", crep_json)
+
+            gsess = parse_jsonl_file(gemini_path)
+            self.assertEqual(len(gsess.turns), 1)
+            self.assertEqual(gsess.model, "gemini-2.5-pro")
+            self.assertEqual(gsess.turns[0].reasoning_tokens, 900)
+
+            # Directory discovery finds both ui_messages.json and session-*.json
+            p_dir = subprocess.run(
+                [sys.executable, "-m", "tokxray", "xray", str(root), "--json"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(p_dir.returncode, 0, msg=p_dir.stderr)
+            self.assertEqual(len(json.loads(p_dir.stdout)["sessions"]), 2)
+
+            # Stdin piping `tokxray xray -`
+            stdin_payload = json.dumps({"model": "deepseek-chat", "usage": {"prompt_tokens": 10000, "prompt_tokens_details": {"cached_tokens": 8000}, "completion_tokens": 300}}) + "\n"
+            p_stdin = subprocess.run(
+                [sys.executable, "-m", "tokxray", "xray", "-", "--json"],
+                input=stdin_payload,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(p_stdin.returncode, 0, msg=p_stdin.stderr)
+            self.assertEqual(json.loads(p_stdin.stdout)["sessions"][0]["turn_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -87,10 +87,12 @@ def _extract_event_label(obj: dict[str, Any]) -> str:
 
 
 def _extract_model(obj: dict[str, Any]) -> str:
+    payload = obj.get("payload")
     for candidate in (
         obj.get("model"),
         (obj.get("message") or {}).get("model") if isinstance(obj.get("message"), dict) else None,
         (obj.get("response") or {}).get("model") if isinstance(obj.get("response"), dict) else None,
+        payload.get("model") if isinstance(payload, dict) else None,
     ):
         if isinstance(candidate, str) and candidate.strip():
             return sanitize_label(candidate, max_len=48)
@@ -119,6 +121,7 @@ def parse_jsonl_lines(
     turn_idx = 0
     seen_msg_idx: dict[str, int] = {}
     deduped_chunks = 0
+    last_codex_total: tuple[int, int, int, int] | None = None
 
     for raw_line in lines:
         line = raw_line.strip()
@@ -136,6 +139,58 @@ def parse_jsonl_lines(
         m = _extract_model(obj)
         if m:
             detected_model = m
+
+        # OpenAI Codex CLI rollout-*.jsonl: {"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{...}}}}
+        payload = obj.get("payload")
+        if (
+            obj.get("type") == "event_msg"
+            and isinstance(payload, dict)
+            and payload.get("type") == "token_count"
+        ):
+            info = payload.get("info")
+            if isinstance(info, dict):
+                tot = info.get("total_token_usage")
+                if isinstance(tot, dict):
+                    tot_sig = (
+                        _safe_int(tot.get("input_tokens")),
+                        _safe_int(tot.get("cached_input_tokens")),
+                        _safe_int(tot.get("output_tokens")),
+                        _safe_int(tot.get("reasoning_output_tokens")),
+                    )
+                    if last_codex_total == tot_sig:
+                        deduped_chunks += 1
+                        continue
+                    last_codex_total = tot_sig
+                last_u = info.get("last_token_usage")
+                if isinstance(last_u, dict):
+                    c_in = _safe_int(last_u.get("input_tokens"))
+                    c_cache = _safe_int(last_u.get("cached_input_tokens"))
+                    c_out = _safe_int(last_u.get("output_tokens"))
+                    c_reason = _safe_int(last_u.get("reasoning_output_tokens"))
+                    if c_in > 0 or c_out > 0 or c_reason > 0:
+                        if c_reason > 0 and c_out >= c_reason:
+                            c_out = c_out - c_reason
+                        turn_idx += 1
+                        delta = c_in if turn_idx == 1 else max(0, c_in - running_ctx)
+                        running_ctx = c_in
+                        turns.append(
+                            TurnUsage(
+                                turn=turn_idx,
+                                event="codex:token_count",
+                                model=m or detected_model or "codex",
+                                input_total=c_in,
+                                cache_read=min(c_cache, c_in),
+                                cache_write=0,
+                                uncached_input=max(0, c_in - min(c_cache, c_in)),
+                                output_tokens=c_out,
+                                reasoning_tokens=c_reason,
+                                delta_input=delta,
+                                estimated=False,
+                            )
+                        )
+                        continue
+            skipped += 1
+            continue
 
         # Locate usage dictionary in common schemas (Claude Code, Anthropic API, OpenAI/Codex, Gemini)
         usage: dict[str, Any] | None = None
@@ -159,14 +214,17 @@ def parse_jsonl_lines(
 
             cache_read = _safe_int(
                 usage.get("cache_read_input_tokens")
+                or usage.get("cached_input_tokens")
                 or usage.get("cached_tokens")
                 or usage.get("cachedContentTokenCount")
                 or prompt_details.get("cached_tokens")
             )
             cache_write = _safe_int(usage.get("cache_creation_input_tokens"))
-            is_openai_style = ("prompt_tokens" in usage or "promptTokenCount" in usage) and (
-                "cache_read_input_tokens" not in usage
-            )
+            is_openai_style = (
+                "prompt_tokens" in usage
+                or "promptTokenCount" in usage
+                or "cached_input_tokens" in usage
+            ) and ("cache_read_input_tokens" not in usage)
             raw_in = _safe_int(
                 usage.get("input_tokens")
                 or usage.get("prompt_tokens")
@@ -182,6 +240,7 @@ def parse_jsonl_lines(
             )
             reason_tok = _safe_int(
                 usage.get("reasoning_tokens")
+                or usage.get("reasoning_output_tokens")
                 or usage.get("thoughtsTokenCount")
                 or comp_details.get("reasoning_tokens")
             )
@@ -282,17 +341,146 @@ def parse_jsonl_lines(
     )
 
 
+def parse_json_document(
+    doc: Any,
+    *,
+    session_id: str = "json",
+    source_label: str = "json",
+) -> ParsedSession | None:
+    """Parse structured JSON session files from Cline / Roo Code (`ui_messages.json`) or Gemini CLI (`session-*.json`)."""
+    turns: list[TurnUsage] = []
+    running_ctx = 0
+    detected_model = ""
+    skipped = 0
+
+    # Format A: Cline / Roo Code `ui_messages.json` (JSON array with `say == "api_req_started"`)
+    if isinstance(doc, list):
+        turn_idx = 0
+        for item in doc:
+            if not isinstance(item, dict):
+                skipped += 1
+                continue
+            if item.get("say") != "api_req_started":
+                continue
+            raw_txt = item.get("text")
+            if not isinstance(raw_txt, str):
+                skipped += 1
+                continue
+            try:
+                meta = json.loads(raw_txt)
+            except ValueError:
+                skipped += 1
+                continue
+            if not isinstance(meta, dict):
+                skipped += 1
+                continue
+            tok_in = _safe_int(meta.get("tokensIn"))
+            tok_out = _safe_int(meta.get("tokensOut"))
+            c_write = _safe_int(meta.get("cacheWrites"))
+            c_read = _safe_int(meta.get("cacheReads"))
+            input_total = tok_in + c_write + c_read
+            if input_total == 0 and tok_out == 0:
+                skipped += 1
+                continue
+            m = sanitize_label(str(meta.get("model") or ""), max_len=48) if meta.get("model") else ""
+            if m and m != "turn":
+                detected_model = m
+            turn_idx += 1
+            delta = input_total if turn_idx == 1 else max(0, input_total - running_ctx)
+            running_ctx = input_total
+            turns.append(
+                TurnUsage(
+                    turn=turn_idx,
+                    event="cline:api_req",
+                    model=detected_model or "cline",
+                    input_total=input_total,
+                    cache_read=c_read,
+                    cache_write=c_write,
+                    uncached_input=tok_in,
+                    output_tokens=tok_out,
+                    reasoning_tokens=0,
+                    delta_input=delta,
+                    estimated=False,
+                )
+            )
+        if turns:
+            return ParsedSession(
+                session_id=session_id,
+                source_label=source_label,
+                model=detected_model or "cline",
+                turns=turns,
+                skipped_lines=skipped,
+            )
+        return None
+
+    # Format B: Gemini CLI `session-*.json` (`{"messages": [{"type": "gemini", "model": "...", "tokens": {...}}]}`)
+    if isinstance(doc, dict) and isinstance(doc.get("messages"), list):
+        turn_idx = 0
+        for msg in doc["messages"]:
+            if not isinstance(msg, dict):
+                skipped += 1
+                continue
+            toks = msg.get("tokens")
+            if not isinstance(toks, dict):
+                continue
+            g_in = _safe_int(toks.get("input"))
+            g_out = _safe_int(toks.get("output"))
+            g_cache = _safe_int(toks.get("cached"))
+            g_thoughts = _safe_int(toks.get("thoughts"))
+            if g_in == 0 and g_out == 0 and g_thoughts == 0:
+                skipped += 1
+                continue
+            m = sanitize_label(str(msg.get("model") or ""), max_len=48) if msg.get("model") else ""
+            if m and m != "turn":
+                detected_model = m
+            turn_idx += 1
+            delta = g_in if turn_idx == 1 else max(0, g_in - running_ctx)
+            running_ctx = g_in
+            turns.append(
+                TurnUsage(
+                    turn=turn_idx,
+                    event="gemini:turn",
+                    model=detected_model or "gemini-2.5-pro",
+                    input_total=g_in,
+                    cache_read=min(g_cache, g_in),
+                    cache_write=0,
+                    uncached_input=max(0, g_in - min(g_cache, g_in)),
+                    output_tokens=g_out,
+                    reasoning_tokens=g_thoughts,
+                    delta_input=delta,
+                    estimated=False,
+                )
+            )
+        if turns:
+            return ParsedSession(
+                session_id=session_id,
+                source_label=source_label,
+                model=detected_model or "gemini-2.5-pro",
+                turns=turns,
+                skipped_lines=skipped,
+            )
+    return None
+
+
 def parse_jsonl_file(path: Path, *, show_paths: bool = False, max_bytes: int = 25 * 1024 * 1024) -> ParsedSession:
-    """Safely read and parse a local JSONL file with a size cap against runaway dumps."""
+    """Safely read and parse a local JSONL or structured JSON agent session log with a size cap."""
     sid, src = anonymize_session_id(path, show_paths=show_paths)
     size = path.stat().st_size
     if size > max_bytes:
         with path.open("r", encoding="utf-8", errors="replace") as fh:
-            chunk = fh.read(max_bytes)
-        lines = chunk.splitlines()
+            raw_text = fh.read(max_bytes)
     else:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    return parse_jsonl_lines(lines, session_id=sid, source_label=src)
+        raw_text = path.read_text(encoding="utf-8", errors="replace")
+    if path.suffix.lower() == ".json":
+        try:
+            doc = json.loads(raw_text)
+        except ValueError:
+            doc = None
+        if doc is not None:
+            parsed = parse_json_document(doc, session_id=sid, source_label=src)
+            if parsed is not None:
+                return parsed
+    return parse_jsonl_lines(raw_text.splitlines(), session_id=sid, source_label=src)
 
 
 def discover_jsonl_files(targets: list[Path], *, limit: int = 50, since_days: float | None = None) -> list[Path]:
@@ -305,9 +493,10 @@ def discover_jsonl_files(targets: list[Path], *, limit: int = 50, since_days: fl
             if t.is_file() and t.suffix.lower() in (".jsonl", ".json", ".log"):
                 found.append(t)
             elif t.is_dir():
-                for p in t.rglob("*.jsonl"):
-                    if p.is_file():
-                        found.append(p)
+                for pat in ("*.jsonl", "ui_messages.json", "session-*.json"):
+                    for p in t.rglob(pat):
+                        if p.is_file():
+                            found.append(p)
     else:
         home = Path.home()
         for root in (
@@ -319,6 +508,34 @@ def discover_jsonl_files(targets: list[Path], *, limit: int = 50, since_days: fl
                 for p in root.rglob("*.jsonl"):
                     if p.is_file():
                         found.append(p)
+        # Auto-discover Cline / Roo Code & Gemini CLI local telemetry logs
+        for ext_base in (
+            home / ".config" / "Code" / "User" / "globalStorage",
+            home / ".config" / "Cursor" / "User" / "globalStorage",
+            home / "Library" / "Application Support" / "Code" / "User" / "globalStorage",
+            home / "Library" / "Application Support" / "Cursor" / "User" / "globalStorage",
+        ):
+            for ext_id in ("saoudrizwan.claude-dev", "rooveterinaryinc.roo-cline"):
+                tasks_dir = ext_base / ext_id / "tasks"
+                if tasks_dir.is_dir():
+                    for p in tasks_dir.rglob("ui_messages.json"):
+                        if p.is_file():
+                            found.append(p)
+        gemini_tmp = home / ".gemini" / "tmp"
+        if gemini_tmp.is_dir():
+            for p in gemini_tmp.rglob("session-*.json"):
+                if p.is_file():
+                    found.append(p)
+
+    # Deduplicate resolved paths
+    deduped: list[Path] = []
+    seen_paths: set[Path] = set()
+    for p in found:
+        rp = p.resolve()
+        if rp not in seen_paths:
+            seen_paths.add(rp)
+            deduped.append(p)
+    found = deduped
 
     if since_days is not None and since_days > 0:
         cutoff = _time.time() - (since_days * 86400.0)

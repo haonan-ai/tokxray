@@ -2,6 +2,13 @@
 
 All notable changes to `tokxray` will be documented in this file.
 
+## [0.5.0] - 2026-12-31
+
+### Added
+- **Native OpenAI Codex CLI (`rollout-*.jsonl`) parser**: Parses `turn_context.payload.model` and `event_msg` (`token_count` -> `info.last_token_usage` with `cached_input_tokens` & `reasoning_output_tokens`), while deduplicating repeated identical `total_token_usage` heartbeat snapshots.
+- **Native Cline / Roo Code (`ui_messages.json`) & Gemini CLI (`session-*.json`) parsers + auto-discovery**: Extracts strictly numeric token telemetry (`tokensIn`/`tokensOut`/`cacheWrites`/`cacheReads` and `messages[].tokens.{input,output,cached,thoughts}`) without ever retaining prompt/code text; auto-discovers VS Code/Cursor Cline & Roo Code task histories and `~/.gemini/tmp/*/chats/session-*.json`.
+- **Stdin piping (`tokxray xray -`)**: Pipe filtered JSONL logs directly via stdin (`tail -n 200 session.jsonl | tokxray xray -`).
+
 ## [0.4.0] - 2026-12-31
 
 ### Added
