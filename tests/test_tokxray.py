@@ -358,6 +358,23 @@ class TestTokxrayCore(unittest.TestCase):
             self.assertEqual(p_stdin.returncode, 0, msg=p_stdin.stderr)
             self.assertEqual(json.loads(p_stdin.stdout)["sessions"][0]["turn_count"], 1)
 
+    def test_codex_compact_and_empty_total_token_usage(self) -> None:
+        lines = [
+            json.dumps({"type": "turn_context", "payload": {"model": "gpt-5.4-codex"}}),
+            # Compact total_token_usage with only total_tokens
+            json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 2500}, "last_token_usage": {"input_tokens": 2000, "cached_input_tokens": 1000, "output_tokens": 500}}}}),
+            # Duplicate heartbeat with identical total_tokens must be skipped
+            json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 2500}, "last_token_usage": {"input_tokens": 2000, "cached_input_tokens": 1000, "output_tokens": 500}}}}),
+            # Next turn with incremented total_tokens must NOT be dropped
+            json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 5200}, "last_token_usage": {"input_tokens": 2300, "cached_input_tokens": 1500, "output_tokens": 400}}}}),
+            # Empty total_token_usage must never collide on all-zero tuple
+            json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {}, "last_token_usage": {"input_tokens": 2600, "cached_input_tokens": 1800, "output_tokens": 300}}}}),
+            json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {}, "last_token_usage": {"input_tokens": 2900, "cached_input_tokens": 2000, "output_tokens": 350}}}}),
+        ]
+        sess = parse_jsonl_lines(lines, session_id="codex-compact")
+        self.assertEqual(len(sess.turns), 4)
+        self.assertEqual(sess.deduped_chunks, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

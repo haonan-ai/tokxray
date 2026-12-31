@@ -121,7 +121,7 @@ def parse_jsonl_lines(
     turn_idx = 0
     seen_msg_idx: dict[str, int] = {}
     deduped_chunks = 0
-    last_codex_total: tuple[int, int, int, int] | None = None
+    last_codex_total: tuple[int, int, int, int, int] | None = None
 
     for raw_line in lines:
         line = raw_line.strip()
@@ -152,15 +152,17 @@ def parse_jsonl_lines(
                 tot = info.get("total_token_usage")
                 if isinstance(tot, dict):
                     tot_sig = (
+                        _safe_int(tot.get("total_tokens")),
                         _safe_int(tot.get("input_tokens")),
                         _safe_int(tot.get("cached_input_tokens")),
                         _safe_int(tot.get("output_tokens")),
                         _safe_int(tot.get("reasoning_output_tokens")),
                     )
-                    if last_codex_total == tot_sig:
-                        deduped_chunks += 1
-                        continue
-                    last_codex_total = tot_sig
+                    if any(tot_sig):
+                        if last_codex_total == tot_sig:
+                            deduped_chunks += 1
+                            continue
+                        last_codex_total = tot_sig
                 last_u = info.get("last_token_usage")
                 if isinstance(last_u, dict):
                     c_in = _safe_int(last_u.get("input_tokens"))

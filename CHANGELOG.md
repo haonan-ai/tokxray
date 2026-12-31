@@ -2,6 +2,12 @@
 
 All notable changes to `tokxray` will be documented in this file.
 
+## [0.5.1] - 2026-12-31
+
+### Fixed
+- **Codex CLI compact/empty `total_token_usage` deduplication edge case**: Include `total_tokens` in the heartbeat dedup signature and skip dedup when all signature fields are zero, preventing silent turn drops on compact (`{"total_tokens": N}`) or empty (`{}`) `total_token_usage` snapshots.
+- Added adversarial regression test `test_codex_compact_and_empty_total_token_usage` (13/13 tests pass).
+
 ## [0.5.0] - 2026-12-31
 
 ### Added

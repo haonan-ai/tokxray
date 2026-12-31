@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tokxray"
-version = "0.5.0"
+version = "0.5.1"
 description = "Zero-dependency local-first Coding Agent token economics X-Ray: pinpoint O(N^2) context explosions, prompt-cache breaks, hidden reasoning-token inflation, and noisy tool-output amplification in JSONL session logs."
 readme = "README.md"
 license = "MIT"
