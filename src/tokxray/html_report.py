@@ -23,9 +23,34 @@ def _render_turns_svg(rep: SessionReport) -> str:
     w, h = 760, 210
     pad_l, pad_r, pad_t, pad_b = 58, 16, 16, 28
     pw, ph = w - pad_l - pad_r, h - pad_t - pad_b
-    max_c = max(0.002, max(t.cost_usd for t in turns)) * 1.15
-    n = len(turns)
-    bw = max(5.0, (pw / max(1, n)) * 0.72)
+
+    # Bucket turns > 160 so 10,000-turn logs stay ~15 KB with zero sub-pixel aliasing
+    max_bars = 160
+    buckets: list[tuple[str, float, bool, bool, str]] = []
+    if len(turns) <= max_bars:
+        for t in turns:
+            tip = (
+                f"T{t.turn} ({t.event}): ${t.cost_usd:.4f} | "
+                f"ctx={_fmt_tok(t.input_total)} | hit={t.cache_hit_rate * 100:.0f}%"
+            )
+            buckets.append((f"T{t.turn}", t.cost_usd, t.is_cache_break, t.delta_input >= 6000, tip))
+    else:
+        stride = (len(turns) + max_bars - 1) // max_bars
+        for start in range(0, len(turns), stride):
+            chunk = turns[start : start + stride]
+            sum_cost = sum(x.cost_usd for x in chunk)
+            has_brk = any(x.is_cache_break for x in chunk)
+            has_heavy = any(x.delta_input >= 6000 for x in chunk)
+            lbl = f"T{chunk[0].turn}"
+            tip = (
+                f"T{chunk[0].turn}–T{chunk[-1].turn} ({len(chunk)} turns): "
+                f"${sum_cost:.4f} | max_ctx={_fmt_tok(max(x.input_total for x in chunk))}"
+            )
+            buckets.append((lbl, sum_cost, has_brk, has_heavy, tip))
+
+    max_c = max(0.002, max(b[1] for b in buckets)) * 1.15
+    n = len(buckets)
+    bw = max(3.0, (pw / max(1, n)) * 0.72)
 
     parts: list[str] = []
     for i in range(4):
@@ -37,20 +62,18 @@ def _render_turns_svg(rep: SessionReport) -> str:
         )
 
     step = max(1, round(n / 8))
-    for i, t in enumerate(turns):
+    for i, (lbl, cost, is_brk, is_heavy, tip_raw) in enumerate(buckets):
         cx = pad_l + ((i + 0.5) / n) * pw
-        bh = max(2.0, (t.cost_usd / max_c) * ph)
+        bh = max(2.0, (cost / max_c) * ph)
         y = pad_t + ph - bh
-        color = "var(--bad)" if t.is_cache_break else ("var(--warn)" if t.delta_input >= 6000 else "var(--accent)")
-        tip = html.escape(
-            f"T{t.turn} ({t.event}): ${t.cost_usd:.4f} | ctx={_fmt_tok(t.input_total)} | hit={t.cache_hit_rate * 100:.0f}%"
-        )
+        color = "var(--bad)" if is_brk else ("var(--warn)" if is_heavy else "var(--accent)")
+        tip = html.escape(tip_raw)
         parts.append(
             f'<rect x="{cx - bw / 2:.1f}" y="{y:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="2" fill="{color}"><title>{tip}</title></rect>'
         )
         if i == 0 or i == n - 1 or (i + 1) % step == 0:
             parts.append(
-                f'<text x="{cx:.1f}" y="{h - 8}" text-anchor="middle" fill="var(--muted)" font-size="10" font-family="ui-monospace,monospace">T{t.turn}</text>'
+                f'<text x="{cx:.1f}" y="{h - 8}" text-anchor="middle" fill="var(--muted)" font-size="10" font-family="ui-monospace,monospace">{html.escape(lbl)}</text>'
             )
 
     return f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="Per-turn cost chart">{"".join(parts)}</svg>'

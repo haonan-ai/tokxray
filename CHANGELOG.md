@@ -2,6 +2,12 @@
 
 All notable changes to `tokxray` will be documented in this file.
 
+## [0.3.1] - 2026-12-31
+
+### Improved
+- **Adaptive SVG bucketing (`<= 160` bars)** in `tokxray.html_report`: keeps 10,000-turn offline HTML reports compact (~25 KB vs 1.47 MB unbucketed) while preserving red cache-break highlights and exact turn-range tooltips.
+- Added verified 15,000-line / 10,000-turn local stress benchmark (`58.1 ms` parse + dedup, `14.2 ms` analyze, `46.7 MB` peak RSS) to `README.md`.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added

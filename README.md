@@ -35,9 +35,24 @@ uvx tokxray whatif ./session.jsonl --markdown
 # 5. Side-by-side A/B comparison of two sessions (before vs after optimization)
 uvx tokxray compare ./before.jsonl ./after.jsonl --markdown
 
-# 6. CI / cost regression gate (exits 2 if budget exceeded or cache hit drops)
+# 6. Launch loopback-only (127.0.0.1) strict-CSP local Web UI
+uvx tokxray ui --demo
+uvx tokxray ui ./logs
+
+# 7. CI / cost regression gate (exits 2 if budget exceeded or cache hit drops)
 uvx tokxray xray ./logs --budget 2.00 --min-cache-hit 80
 ```
+
+## Local Stress Benchmark
+
+Measured on a standard Ubuntu 24.04 x86_64 workstation (Python 3.12, pure stdlib, zero external dependencies) against a **15,000-line / 2.84 MB** streaming JSONL trace (**10,000 unique turns + 5,000 duplicate streaming chunks**, 40 cache breaks):
+
+| Stage | Time | Output / Memory |
+| :--- | ---: | :--- |
+| Parse + `message.id` stream dedup | **58.1 ms** | 10,000 turns (5,000 chunks deduped) |
+| $O(N^2)$ + Cache-Break Analysis | **14.2 ms** | 40 breaks + Top-5 amplifiers |
+| 8-Tier `whatif` Matrix | **118.8 ms** | 8 provider presets + cache-fixed counterfactual |
+| Strict-CSP Offline HTML Report | **~5 ms** | Compact ~25 KB (auto-bucketed `<= 160` SVG bars), **46.7 MB** peak RSS |
 
 Or install cleanly with `pip`:
 

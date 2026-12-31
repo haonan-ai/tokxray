@@ -206,6 +206,17 @@ class TestTokxrayCore(unittest.TestCase):
             self.assertIn("sonnet", payload["rates"])
             self.assertGreaterEqual(len(payload["sessions"][0]["whatif"]), 8)
 
+    def test_large_session_svg_bucketing_stays_compact(self) -> None:
+        lines = [
+            json.dumps({"usage": {"input_tokens": 1000 + i * 50, "cache_read_input_tokens": 0 if i == 0 else i * 45, "output_tokens": 100}})
+            for i in range(600)
+        ]
+        sess = parse_jsonl_lines(lines, session_id="large-600")
+        rep = analyze_session(sess)
+        html_out = render_html_report([rep])
+        self.assertLess(len(html_out), 40_000)
+        self.assertLessEqual(html_out.count("<rect "), 160)
+
 
 if __name__ == "__main__":
     unittest.main()
