@@ -29,7 +29,13 @@ uvx tokxray xray ~/.claude/projects --limit 20 --markdown
 # 3. Analytical O(N^2) economics simulation
 uvx tokxray sim --turns 30 --delta 3500 --cache-breaks 2 --reasoning-mult 2.5
 
-# 4. CI / cost regression gate (exits 2 if budget exceeded or cache hit drops)
+# 4. Replay ONE real session across all provider tiers + cache-fixed counterfactual
+uvx tokxray whatif ./session.jsonl --markdown
+
+# 5. Side-by-side A/B comparison of two sessions (before vs after optimization)
+uvx tokxray compare ./before.jsonl ./after.jsonl --markdown
+
+# 6. CI / cost regression gate (exits 2 if budget exceeded or cache hit drops)
 uvx tokxray xray ./logs --budget 2.00 --min-cache-hit 80
 ```
 

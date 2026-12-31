@@ -2,6 +2,13 @@
 
 All notable changes to `tokxray` will be documented in this file.
 
+## [0.2.0] - 2026-12-31
+
+### Added
+- **Streaming `message.id` deduplication** in `tokxray.parser`: prevents double/triple counting when Claude Code / Anthropic JSONL logs emit incremental streaming usage chunks for the same message ID.
+- **`tokxray whatif <file.jsonl>`**: replays a recorded session across all built-in pricing tiers (`deepseek`, `gpt-mini`, `haiku`, `gemini-flash`, `gpt-mid`, `gemini-pro`, `sonnet`, `opus`) alongside its cache-fixed counterfactual cost and monthly run-rate (`--json` / `--markdown`).
+- **`tokxray compare <baseline.jsonl> <candidate.jsonl>`**: side-by-side A/B diff of cost, cache-hit percentage points, $O(N^2)$ amplification ratio, and cache breaks (`--json` / `--markdown`).
+
 ## [0.1.0] - 2026-12-31
 
 ### Added

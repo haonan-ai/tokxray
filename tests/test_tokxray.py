@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tokxray.analyzer import analyze_session, simulate_economics
+from tokxray.analyzer import analyze_session, compare_sessions, simulate_economics, whatif_matrix
 from tokxray.demo import generate_demo_sessions
 from tokxray.html_report import render_html_report
 from tokxray.parser import parse_jsonl_file, parse_jsonl_lines
@@ -138,6 +138,59 @@ class TestTokxrayCore(unittest.TestCase):
                 timeout=20,
             )
             self.assertEqual(gate.returncode, 2)
+
+            # What-If multi-tier matrix & A/B compare CLI
+            wi = subprocess.run(
+                [sys.executable, "-m", "tokxray", "whatif", str(out_dir / "session-runaway-debug.jsonl"), "--json"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(wi.returncode, 0, msg=wi.stderr)
+            wi_data = json.loads(wi.stdout)
+            self.assertGreaterEqual(len(wi_data["matrix"]), 6)
+
+            cmp_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "tokxray",
+                    "compare",
+                    str(out_dir / "session-runaway-debug.jsonl"),
+                    str(out_dir / "session-clean-feature.jsonl"),
+                    "--json",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(cmp_proc.returncode, 0, msg=cmp_proc.stderr)
+            cmp_data = json.loads(cmp_proc.stdout)
+            self.assertEqual(cmp_data["delta"]["verdict"], "CHEAPER")
+
+    def test_streaming_message_id_deduplication_and_whatif_compare(self) -> None:
+        # Simulate Claude Code streaming chunks with identical message.id
+        lines = [
+            json.dumps({"message": {"id": "msg_01", "role": "assistant", "usage": {"input_tokens": 10000, "cache_read_input_tokens": 0, "output_tokens": 120}}}),
+            json.dumps({"message": {"id": "msg_01", "role": "assistant", "usage": {"input_tokens": 10000, "cache_read_input_tokens": 0, "output_tokens": 640}}}),
+            json.dumps({"message": {"id": "msg_02", "role": "assistant", "usage": {"input_tokens": 1200, "cache_read_input_tokens": 9800, "output_tokens": 410}}}),
+        ]
+        sess = parse_jsonl_lines(lines, session_id="stream-test")
+        self.assertEqual(len(sess.turns), 2)
+        self.assertEqual(sess.deduped_chunks, 1)
+        self.assertEqual(sess.turns[0].output_tokens, 640)
+
+        matrix = whatif_matrix(sess)
+        self.assertEqual(matrix[0]["preset"], "deepseek")
+        self.assertGreater(matrix[-1]["total_cost_usd"], matrix[0]["total_cost_usd"])
+
+        ra = analyze_session(sess, preset="opus")
+        rb = analyze_session(sess, preset="deepseek")
+        diff = compare_sessions(ra, rb)
+        self.assertEqual(diff["delta"]["verdict"], "CHEAPER")
+        self.assertLess(diff["delta"]["cost_pct"], -80.0)
 
 
 if __name__ == "__main__":

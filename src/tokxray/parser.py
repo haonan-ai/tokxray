@@ -38,6 +38,7 @@ class ParsedSession:
     model: str
     turns: list[TurnUsage]
     skipped_lines: int
+    deduped_chunks: int = 0
 
 
 def sanitize_label(raw: str, max_len: int = 36) -> str:
@@ -116,6 +117,8 @@ def parse_jsonl_lines(
     running_ctx = 0
     detected_model = ""
     turn_idx = 0
+    seen_msg_idx: dict[str, int] = {}
+    deduped_chunks = 0
 
     for raw_line in lines:
         line = raw_line.strip()
@@ -190,9 +193,41 @@ def parse_jsonl_lines(
                 skipped += 1
                 continue
 
+            # Deduplicate streaming chunks sharing the same message.id (common in Claude Code JSONL)
+            msg_id = ""
+            msg_obj = obj.get("message")
+            if isinstance(msg_obj, dict) and isinstance(msg_obj.get("id"), str) and msg_obj["id"].strip():
+                msg_id = msg_obj["id"].strip()
+            elif isinstance(obj.get("message_id"), str) and obj["message_id"].strip():
+                msg_id = obj["message_id"].strip()
+
+            if msg_id and msg_id in seen_msg_idx:
+                prev_pos = seen_msg_idx[msg_id]
+                prev_turn = turns[prev_pos]
+                prev_ctx = turns[prev_pos - 1].input_total if prev_pos > 0 else 0
+                delta = input_total if prev_pos == 0 else max(0, input_total - prev_ctx)
+                turns[prev_pos] = TurnUsage(
+                    turn=prev_turn.turn,
+                    event=_extract_event_label(obj) if prev_turn.event == "turn" else prev_turn.event,
+                    model=m or prev_turn.model,
+                    input_total=max(prev_turn.input_total, input_total),
+                    cache_read=max(prev_turn.cache_read, cache_read),
+                    cache_write=max(prev_turn.cache_write, cache_write),
+                    uncached_input=max(0, max(prev_turn.input_total, input_total) - max(prev_turn.cache_read, cache_read) - max(prev_turn.cache_write, cache_write)),
+                    output_tokens=max(prev_turn.output_tokens, out_tok),
+                    reasoning_tokens=max(prev_turn.reasoning_tokens, reason_tok),
+                    delta_input=delta,
+                    estimated=False,
+                )
+                running_ctx = turns[-1].input_total
+                deduped_chunks += 1
+                continue
+
             turn_idx += 1
             delta = input_total if turn_idx == 1 else max(0, input_total - running_ctx)
             running_ctx = input_total
+            if msg_id:
+                seen_msg_idx[msg_id] = len(turns)
             turns.append(
                 TurnUsage(
                     turn=turn_idx,
@@ -243,6 +278,7 @@ def parse_jsonl_lines(
         model=detected_model or "default",
         turns=turns,
         skipped_lines=skipped,
+        deduped_chunks=deduped_chunks,
     )
 
 

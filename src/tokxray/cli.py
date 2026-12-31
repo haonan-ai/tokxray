@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from tokxray import __version__
-from tokxray.analyzer import SessionReport, analyze_session, simulate_economics
+from tokxray.analyzer import SessionReport, analyze_session, compare_sessions, simulate_economics, whatif_matrix
 from tokxray.demo import generate_demo_sessions
 from tokxray.html_report import render_html_report
 from tokxray.parser import discover_jsonl_files, parse_jsonl_file
@@ -143,6 +143,18 @@ def build_parser() -> argparse.ArgumentParser:
     _add_pricing_args(p_sim)
 
     sub.add_parser("prices", help="List built-in reference pricing presets.")
+
+    p_whatif = sub.add_parser("whatif", help="Replay one session across all provider pricing tiers + cache-fixed counterfactual.")
+    p_whatif.add_argument("path", help="Path to a .jsonl session file.")
+    p_whatif.add_argument("--json", action="store_true", help="Emit structured JSON.")
+    p_whatif.add_argument("--markdown", action="store_true", help="Emit Markdown table.")
+
+    p_cmp = sub.add_parser("compare", help="Compare two JSONL sessions side-by-side (A/B cost, cache hit & O(N^2) delta).")
+    p_cmp.add_argument("baseline", help="Baseline session .jsonl path (A).")
+    p_cmp.add_argument("candidate", help="Candidate session .jsonl path (B).")
+    p_cmp.add_argument("--json", action="store_true", help="Emit structured JSON.")
+    p_cmp.add_argument("--markdown", action="store_true", help="Emit Markdown diff table.")
+    _add_pricing_args(p_cmp)
     return parser
 
 
@@ -202,6 +214,59 @@ def main(argv: list[str] | None = None) -> int:
         targets = [Path(p).expanduser() for p in args.paths]
         files = discover_jsonl_files(targets, limit=args.limit)
         return _run_analysis(files, args)
+
+    if args.cmd == "whatif":
+        sess = parse_jsonl_file(Path(args.path).expanduser())
+        if not sess.turns:
+            print("Parsed 0 valid turns from file.", file=sys.stderr)
+            return 1
+        rows = whatif_matrix(sess)
+        if args.json:
+            print(json.dumps({"session_id": sess.session_id, "turns": len(sess.turns), "deduped_chunks": sess.deduped_chunks, "matrix": rows}, ensure_ascii=False, indent=2))
+        elif args.markdown:
+            print("| Pricing Tier | Actual Session Cost | If Cache Fixed | Cache-Break Penalty | Reasoning Cost | Est. Monthly (220×) |")
+            print("| :--- | ---: | ---: | ---: | ---: | ---: |")
+            for r in rows:
+                print(
+                    f"| `{r['preset']}` | ${r['total_cost_usd']:.3f} | ${r['cache_fixed_cost_usd']:.3f} | "
+                    f"${r['cache_break_penalty_usd']:.3f} | ${r['reasoning_cost_usd']:.3f} | ${r['monthly_220x_usd']:.0f} |"
+                )
+        else:
+            print(f"=== tokxray whatif · {sess.session_id} ({len(sess.turns)} turns, deduped={sess.deduped_chunks}) ===")
+            print(f"{'Tier':14s} {'Actual':>10s} {'CacheFixed':>11s} {'BreakPen':>10s} {'Reasoning':>10s} {'Monthly(220x)':>14s}")
+            for r in rows:
+                print(
+                    f"{r['preset']:14s} ${r['total_cost_usd']:9.3f} ${r['cache_fixed_cost_usd']:10.3f} "
+                    f"${r['cache_break_penalty_usd']:9.3f} ${r['reasoning_cost_usd']:9.3f} ${r['monthly_220x_usd']:13.0f}"
+                )
+        return 0
+
+    if args.cmd == "compare":
+        sa = parse_jsonl_file(Path(args.baseline).expanduser())
+        sb = parse_jsonl_file(Path(args.candidate).expanduser())
+        if not sa.turns or not sb.turns:
+            print("Both sessions must contain at least 1 valid turn.", file=sys.stderr)
+            return 1
+        ra = analyze_session(sa, preset=args.preset, in_price=args.in_price, cache_price=args.cache_price, cache_write_price=args.cache_write_price, out_price=args.out_price)
+        rb = analyze_session(sb, preset=args.preset, in_price=args.in_price, cache_price=args.cache_price, cache_write_price=args.cache_write_price, out_price=args.out_price)
+        diff = compare_sessions(ra, rb)
+        if args.json:
+            print(json.dumps(diff, ensure_ascii=False, indent=2))
+        elif args.markdown:
+            b, c, d = diff["baseline"], diff["candidate"], diff["delta"]
+            print("| Metric | Baseline (A) | Candidate (B) | Delta |")
+            print("| :--- | ---: | ---: | ---: |")
+            print(f"| Session Cost | ${b['cost_usd']:.3f} | ${c['cost_usd']:.3f} | {d['cost_usd']:+.3f} ({d['cost_pct']:+.1f}%) |")
+            print(f"| Avg Cache Hit | {b['cache_hit_pct']:.1f}% | {c['cache_hit_pct']:.1f}% | {d['cache_hit_pp']:+.1f} pp |")
+            print(f"| O(N²) Amplification | {b['amplification_ratio']:.1f}× | {c['amplification_ratio']:.1f}× | {d['amplification_ratio']:+.2f}× |")
+            print(f"| Cache Breaks | {b['cache_breaks']} | {c['cache_breaks']} | {d['cache_breaks']:+d} |")
+        else:
+            b, c, d = diff["baseline"], diff["candidate"], diff["delta"]
+            print(f"=== tokxray compare [{d['verdict']}] ===")
+            print(f"  Baseline  (A): {b['session_id']}  turns={b['turns']}  cost=${b['cost_usd']:.3f}  hit={b['cache_hit_pct']:.1f}%  breaks={b['cache_breaks']}")
+            print(f"  Candidate (B): {c['session_id']}  turns={c['turns']}  cost=${c['cost_usd']:.3f}  hit={c['cache_hit_pct']:.1f}%  breaks={c['cache_breaks']}")
+            print(f"  Delta (B - A): {d['cost_usd']:+.3f} ({d['cost_pct']:+.1f}%) | cache_hit {d['cache_hit_pp']:+.1f} pp | breaks {d['cache_breaks']:+d}")
+        return 0
 
     parser.print_help()
     return 0

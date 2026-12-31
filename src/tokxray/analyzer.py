@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from tokxray.parser import ParsedSession
-from tokxray.pricing import ModelRate, resolve_rate
+from tokxray.pricing import RATE_CATALOG, ModelRate, resolve_rate
 
 
 @dataclass(frozen=True)
@@ -301,4 +301,63 @@ def simulate_economics(
         "savings_pct": round(save_pct, 1),
         "monthly_current_usd": round(cur["total_cost_usd"] * 220, 2),
         "monthly_optimized_usd": round(opt["total_cost_usd"] * 220, 2),
+    }
+
+
+def whatif_matrix(session: ParsedSession) -> list[dict[str, Any]]:
+    """Replay a recorded session across every pricing tier preset + cache-fixed counterfactual."""
+    rows: list[dict[str, Any]] = []
+    for key, rate in RATE_CATALOG.items():
+        rep = analyze_session(session, rate=rate)
+        fixed_cost = max(0.0, rep.total_cost_usd - rep.cache_break_penalty_usd)
+        rows.append(
+            {
+                "preset": key,
+                "note": rate.note,
+                "total_cost_usd": round(rep.total_cost_usd, 4),
+                "cache_fixed_cost_usd": round(fixed_cost, 4),
+                "cache_break_penalty_usd": round(rep.cache_break_penalty_usd, 4),
+                "reasoning_cost_usd": round(rep.cost_reasoning_usd, 4),
+                "monthly_220x_usd": round(rep.total_cost_usd * 220, 2),
+            }
+        )
+    rows.sort(key=lambda x: x["total_cost_usd"])
+    return rows
+
+
+def compare_sessions(rep_a: SessionReport, rep_b: SessionReport) -> dict[str, Any]:
+    """Compute structured A/B delta between two analyzed coding-agent sessions."""
+    cost_delta = rep_b.total_cost_usd - rep_a.total_cost_usd
+    cost_pct = (cost_delta / rep_a.total_cost_usd * 100.0) if rep_a.total_cost_usd > 0 else 0.0
+    hit_delta_pp = (rep_b.avg_cache_hit_rate - rep_a.avg_cache_hit_rate) * 100.0
+    amp_delta = rep_b.amplification_ratio - rep_a.amplification_ratio
+    break_delta = rep_b.cache_break_count - rep_a.cache_break_count
+    verdict = "CHEAPER" if cost_delta < -0.001 else ("MORE_EXPENSIVE" if cost_delta > 0.001 else "UNCHANGED")
+    return {
+        "baseline": {
+            "session_id": rep_a.session_id,
+            "model": rep_a.model,
+            "turns": rep_a.turn_count,
+            "cost_usd": round(rep_a.total_cost_usd, 4),
+            "cache_hit_pct": round(rep_a.avg_cache_hit_rate * 100.0, 1),
+            "amplification_ratio": rep_a.amplification_ratio,
+            "cache_breaks": rep_a.cache_break_count,
+        },
+        "candidate": {
+            "session_id": rep_b.session_id,
+            "model": rep_b.model,
+            "turns": rep_b.turn_count,
+            "cost_usd": round(rep_b.total_cost_usd, 4),
+            "cache_hit_pct": round(rep_b.avg_cache_hit_rate * 100.0, 1),
+            "amplification_ratio": rep_b.amplification_ratio,
+            "cache_breaks": rep_b.cache_break_count,
+        },
+        "delta": {
+            "cost_usd": round(cost_delta, 4),
+            "cost_pct": round(cost_pct, 1),
+            "cache_hit_pp": round(hit_delta_pp, 1),
+            "amplification_ratio": round(amp_delta, 2),
+            "cache_breaks": break_delta,
+            "verdict": verdict,
+        },
     }
