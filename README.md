@@ -13,8 +13,9 @@ $$\text{Total Input} \approx N \cdot C_0 + \frac{N(N-1)}{2} \cdot \Delta$$
 
 `tokxray` scans your local `.jsonl` session logs (or runs an analytical simulation) with **zero dependencies, zero network telemetry, and zero prompt leakage** — pinpointing the exact turns that blew up your bill.
 
-> Prefer zero-install in the browser? Try the interactive strict-CSP companion (**0 bytes uploaded**):  
-> **https://haonan-ai.github.io/spare-tokens/agent-econ.html**
+> Prefer zero-install in the browser? Try our interactive strict-CSP companions (**0 bytes uploaded**):  
+> - **Agent Bill & JSONL X-Ray**: https://haonan-ai.github.io/spare-tokens/agent-econ.html  
+> - **MCP Tool-Schema Context Tax Calculator**: https://haonan-ai.github.io/spare-tokens/mcp-budget.html
 
 ## QuickStart
 
@@ -56,6 +57,7 @@ Measured on a standard Ubuntu 24.04 x86_64 workstation (Python 3.12, pure stdlib
 | $O(N^2)$ + Cache-Break Analysis | **14.2 ms** | 40 breaks + Top-5 amplifiers |
 | 8-Tier `whatif` Matrix | **118.8 ms** | 8 provider presets + cache-fixed counterfactual |
 | Strict-CSP Offline HTML Report | **~5 ms** | Compact ~25 KB (auto-bucketed `<= 160` SVG bars), **46.7 MB** peak RSS |
+| 4-Format Mixed Suite (`Claude` + `Codex` + `Cline` + `Gemini`, 6,000 raw records -> 3,500 deduped turns) | **95.1 ms** | End-to-end CLI `--json` across all 4 formats (`xray -` stdin 2,500 lines: **58.0 ms**) |
 
 Or install cleanly with `pip`:
 
@@ -71,10 +73,11 @@ pip install tokxray
 
 ## Supported Log Schemas
 
-1. **Anthropic / Claude Code JSONL** (`usage` or `message.usage`: `input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `output_tokens`, `reasoning_tokens`).
-2. **OpenAI / Codex JSONL** (`prompt_tokens`, `prompt_tokens_details.cached_tokens`, `completion_tokens`, `completion_tokens_details.reasoning_tokens`).
-3. **Gemini JSONL** (`usageMetadata`: `promptTokenCount`, `cachedContentTokenCount`, `candidatesTokenCount`, `thoughtsTokenCount`).
-4. **Plain conversation JSONL fallback** (`{"role": "...", "content": "..."}`) with CJK-aware lightweight token estimation.
+1. **Anthropic / Claude Code JSONL** (`usage` or `message.usage`: `input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `output_tokens`, `reasoning_tokens`, with streaming `message.id` dedup).
+2. **OpenAI Codex CLI (`rollout-*.jsonl`) & OpenAI API JSONL** (`turn_context.payload.model`, `event_msg/token_count` -> `last_token_usage` + `total_token_usage` heartbeat dedup, as well as standard `prompt_tokens` / `completion_tokens`).
+3. **Cline / Roo Code (`ui_messages.json`)** (`api_req_started` numeric `tokensIn`, `tokensOut`, `cacheWrites`, `cacheReads` — zero prompt/request text retained).
+4. **Gemini CLI (`session-*.json`) & Gemini API JSONL** (`messages[].tokens.{input,output,cached,thoughts}` and `usageMetadata`).
+5. **Stdin piping (`tokxray xray -`)** & **plain conversation JSONL fallback** (`{"role": "...", "content": "..."}`) with CJK-aware lightweight token estimation.
 
 ## Pricing Presets & Custom Overrides
 
