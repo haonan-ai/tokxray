@@ -295,8 +295,10 @@ def parse_jsonl_file(path: Path, *, show_paths: bool = False, max_bytes: int = 2
     return parse_jsonl_lines(lines, session_id=sid, source_label=src)
 
 
-def discover_jsonl_files(targets: list[Path], *, limit: int = 50) -> list[Path]:
+def discover_jsonl_files(targets: list[Path], *, limit: int = 50, since_days: float | None = None) -> list[Path]:
     """Expand files/directories or auto-discover standard local coding-agent log folders."""
+    import time as _time
+
     found: list[Path] = []
     if targets:
         for t in targets:
@@ -317,6 +319,10 @@ def discover_jsonl_files(targets: list[Path], *, limit: int = 50) -> list[Path]:
                 for p in root.rglob("*.jsonl"):
                     if p.is_file():
                         found.append(p)
+
+    if since_days is not None and since_days > 0:
+        cutoff = _time.time() - (since_days * 86400.0)
+        found = [p for p in found if p.stat().st_mtime >= cutoff]
 
     # Sort newest first and cap to avoid huge disk scans
     found.sort(key=lambda p: p.stat().st_mtime, reverse=True)

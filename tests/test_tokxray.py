@@ -217,6 +217,33 @@ class TestTokxrayCore(unittest.TestCase):
         self.assertLess(len(html_out), 40_000)
         self.assertLessEqual(html_out.count("<rect "), 160)
 
+    def test_sort_since_and_daily_rollup_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td) / "demo"
+            generate_demo_sessions(out_dir)
+            p_sort = subprocess.run(
+                [sys.executable, "-m", "tokxray", "xray", str(out_dir), "--since", "1", "--sort", "cost", "--json"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(p_sort.returncode, 0, msg=p_sort.stderr)
+            sessions = json.loads(p_sort.stdout)["sessions"]
+            costs = [s["total_cost_usd"] for s in sessions]
+            self.assertEqual(costs, sorted(costs, reverse=True))
+
+            p_daily = subprocess.run(
+                [sys.executable, "-m", "tokxray", "xray", str(out_dir), "--daily"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(p_daily.returncode, 0, msg=p_daily.stderr)
+            self.assertIn("Daily Rollup", p_daily.stdout)
+            self.assertIn("sessions= 3", p_daily.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

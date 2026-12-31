@@ -2,6 +2,12 @@
 
 All notable changes to `tokxray` will be documented in this file.
 
+## [0.4.0] - 2026-12-31
+
+### Added
+- `tokxray xray --since <days>` time-window filter, `--sort cost|breaks|amp|recent` ranking, and `--daily` ASCII spend & cache-hit rollup table.
+- Single-file zero-install `tokxray.pyz` Python zipapp artifact attached to every GitHub Release (`python3 tokxray.pyz demo`).
+
 ## [0.3.1] - 2026-12-31
 
 ### Improved

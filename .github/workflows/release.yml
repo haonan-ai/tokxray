@@ -20,6 +20,8 @@ jobs:
           python-version: "3.12"
       - run: pip install build
       - run: python3 -m build
+      - name: Build single-file zipapp (.pyz)
+        run: python3 -m zipapp src -m "tokxray.cli:main" -p "/usr/bin/env python3" -o dist/tokxray.pyz
       - name: Generate SHA256SUMS
         run: cd dist && sha256sum * > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4

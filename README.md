@@ -24,7 +24,8 @@ uvx tokxray demo --out-dir ./tokxray-demo --html xray.html
 
 # 2. X-Ray your own local Claude Code / Codex / OpenAI / Anthropic JSONL logs
 uvx tokxray xray ./session.jsonl --html xray.html
-uvx tokxray xray ~/.claude/projects --limit 20 --markdown
+uvx tokxray xray ~/.claude/projects --since 7 --sort cost --limit 20 --markdown
+uvx tokxray xray ~/.claude/projects --since 14 --daily
 
 # 3. Analytical O(N^2) economics simulation
 uvx tokxray sim --turns 30 --delta 3500 --cache-breaks 2 --reasoning-mult 2.5

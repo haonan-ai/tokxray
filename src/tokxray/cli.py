@@ -62,30 +62,59 @@ def _add_pricing_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--out-price", type=float, default=None, help="Override output/reasoning USD per 1M tokens.")
 
 
+def _print_daily_rollup(reports_with_day: list[tuple[str, SessionReport]]) -> None:
+    by_day: dict[str, list[SessionReport]] = {}
+    for day, rep in reports_with_day:
+        by_day.setdefault(day, []).append(rep)
+    print(f"=== tokxray v{__version__} · Daily Rollup ({len(by_day)} day(s)) ===")
+    max_cost = max((sum(r.total_cost_usd for r in rs) for rs in by_day.values()), default=0.01) or 0.01
+    for day in sorted(by_day.keys(), reverse=True):
+        rs = by_day[day]
+        cost = sum(r.total_cost_usd for r in rs)
+        brks = sum(r.cache_break_count for r in rs)
+        tin = sum(r.total_billed_input for r in rs)
+        tcr = sum(r.total_cache_read for r in rs)
+        hit = (tcr / tin * 100.0) if tin > 0 else 0.0
+        bar = "#" * max(1, round((cost / max_cost) * 20))
+        print(f"  {day}  sessions={len(rs):2d}  cost=${cost:7.3f}  hit={hit:5.1f}%  breaks={brks:2d}  |{bar}")
+
+
 def _run_analysis(files: list[Path], args: argparse.Namespace) -> int:
+    from datetime import datetime, timezone
+
     if not files:
         print("No .jsonl session logs found. Pass a file/dir or run `tokxray demo`.", file=sys.stderr)
         return 1
     reports: list[SessionReport] = []
+    reports_with_day: list[tuple[str, SessionReport]] = []
     for f in files:
         sess = parse_jsonl_file(f, show_paths=getattr(args, "show_paths", False))
         if not sess.turns:
             continue
-        reports.append(
-            analyze_session(
-                sess,
-                preset=args.preset,
-                in_price=args.in_price,
-                cache_price=args.cache_price,
-                cache_write_price=args.cache_write_price,
-                out_price=args.out_price,
-                budget_usd=getattr(args, "budget", None),
-                min_cache_hit=getattr(args, "min_cache_hit", None),
-            )
+        rep = analyze_session(
+            sess,
+            preset=args.preset,
+            in_price=args.in_price,
+            cache_price=args.cache_price,
+            cache_write_price=args.cache_write_price,
+            out_price=args.out_price,
+            budget_usd=getattr(args, "budget", None),
+            min_cache_hit=getattr(args, "min_cache_hit", None),
         )
+        reports.append(rep)
+        day = datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).strftime("%Y-%m-%d")
+        reports_with_day.append((day, rep))
     if not reports:
         print("Parsed 0 valid turns from target log(s).", file=sys.stderr)
         return 1
+
+    sort_by = getattr(args, "sort", "recent") or "recent"
+    if sort_by == "cost":
+        reports.sort(key=lambda r: r.total_cost_usd, reverse=True)
+    elif sort_by == "breaks":
+        reports.sort(key=lambda r: (r.cache_break_count, r.cache_break_penalty_usd), reverse=True)
+    elif sort_by == "amp":
+        reports.sort(key=lambda r: r.amplification_ratio, reverse=True)
 
     html_out = getattr(args, "html", None)
     if html_out:
@@ -97,6 +126,8 @@ def _run_analysis(files: list[Path], args: argparse.Namespace) -> int:
         print(json.dumps({"version": __version__, "sessions": [r.to_dict() for r in reports]}, ensure_ascii=False, indent=2))
     elif getattr(args, "markdown", False):
         _print_reports_markdown(reports)
+    elif getattr(args, "daily", False):
+        _print_daily_rollup(reports_with_day)
     else:
         _print_reports_text(reports)
         if html_out:
@@ -116,6 +147,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_xray = sub.add_parser("xray", help="Analyze one or more JSONL session files or directories.")
     p_xray.add_argument("paths", nargs="*", help="JSONL files or directories (auto-discovers local logs if omitted).")
     p_xray.add_argument("--limit", type=int, default=30, help="Max sessions to analyze (default: 30).")
+    p_xray.add_argument("--since", type=float, default=None, help="Only include logs modified within the last N days.")
+    p_xray.add_argument("--sort", choices=("recent", "cost", "breaks", "amp"), default="recent", help="Sort order for session results.")
+    p_xray.add_argument("--daily", action="store_true", help="Print a daily spend & cache-hit ASCII rollup table.")
     p_xray.add_argument("--budget", type=float, default=None, help="Fail with exit 2 if any session exceeds USD budget.")
     p_xray.add_argument("--min-cache-hit", type=float, default=None, help="Fail with exit 2 if cache hit %% is below threshold.")
     p_xray.add_argument("--html", type=str, default=None, help="Write standalone strict-CSP offline HTML X-Ray report.")
@@ -221,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "xray":
         targets = [Path(p).expanduser() for p in args.paths]
-        files = discover_jsonl_files(targets, limit=args.limit)
+        files = discover_jsonl_files(targets, limit=args.limit, since_days=args.since)
         return _run_analysis(files, args)
 
     if args.cmd == "whatif":
