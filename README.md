@@ -39,11 +39,16 @@ uvx tokxray whatif ./session.jsonl --markdown
 # 5. Side-by-side A/B comparison of two sessions (before vs after optimization)
 uvx tokxray compare ./before.jsonl ./after.jsonl --markdown
 
-# 6. Launch loopback-only (127.0.0.1) strict-CSP local Web UI
+# 6. Audit MCP tool-schema context tax (auto-discovers ~/.claude.json, ~/.cursor/mcp.json, ~/.codex/config.toml, .mcp.json or exact tools.json)
+uvx tokxray mcp                                            # read-only local MCP config audit (secrets redacted)
+uvx tokxray mcp --demo --markdown                          # instant bloated tools.json demo
+uvx tokxray mcp ./tools.json --max-tokens 15000            # exact tools.json weighing + CI gate (exit 2 if over)
+
+# 7. Launch loopback-only (127.0.0.1) strict-CSP local Web UI
 uvx tokxray ui --demo
 uvx tokxray ui ./logs
 
-# 7. CI / cost regression gate (exits 2 if budget exceeded or cache hit drops)
+# 8. CI / cost regression gate (exits 2 if budget exceeded or cache hit drops)
 uvx tokxray xray ./logs --budget 2.00 --min-cache-hit 80
 ```
 
@@ -67,7 +72,7 @@ pip install tokxray
 
 ## Privacy & Security Guarantee
 
-- **Zero prompt content stored or printed**: `tokxray` extracts only numeric token counters (`input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `output_tokens`, `reasoning_tokens`), model names, and short sanitized event tags (`[a-zA-Z0-9_.:/-]`).
+- **Zero prompt or secret leakage**: `tokxray xray` extracts only numeric token counters, model names, and short sanitized event tags; `tokxray mcp` never reads or prints `env` variables, `headers`, API tokens, or server URLs from local MCP configs.
 - **Paths redacted by default**: Output reports anonymize local directory paths (`<redacted>/file.jsonl`) unless `--show-paths` is explicitly set.
 - **Strict-CSP offline HTML**: Generated HTML reports ship with `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none';` — zero external CDNs, zero telemetry.
 

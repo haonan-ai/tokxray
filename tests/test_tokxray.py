@@ -375,6 +375,143 @@ class TestTokxrayCore(unittest.TestCase):
         self.assertEqual(len(sess.turns), 4)
         self.assertEqual(sess.deduped_chunks, 1)
 
+    def test_mcp_schema_audit_and_ci_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tools_path = root / "tools.json"
+            payload = {
+                "tools": [
+                    {
+                        "name": "github_huge_tool",
+                        "description": "A very verbose GitHub tool description " * 40,
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {f"p{i}": {"type": "string", "description": "desc " * 15} for i in range(12)},
+                        },
+                    },
+                    {
+                        "name": "read_file",
+                        "description": "Read a file.",
+                        "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}},
+                    },
+                ]
+            }
+            tools_path.write_text(json.dumps(payload), encoding="utf-8")
+
+            p_ok = subprocess.run(
+                [sys.executable, "-m", "tokxray", "mcp", str(tools_path), "--json"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(p_ok.returncode, 0, msg=p_ok.stderr)
+            out = json.loads(p_ok.stdout)["mcp"]
+            self.assertEqual(out["mode"], "schema")
+            self.assertEqual(out["total_tools"], 2)
+            self.assertGreaterEqual(out["heavy_tool_count"], 1)
+            self.assertEqual(out["tools"][0]["name"], "github_huge_tool")
+            self.assertEqual(out["tools"][0]["param_count"], 12)
+
+            # CI gate exits 2 when over --max-tokens
+            p_fail = subprocess.run(
+                [sys.executable, "-m", "tokxray", "mcp", str(tools_path), "--max-tokens", "100"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(p_fail.returncode, 2)
+            self.assertIn("GATE:", p_fail.stdout)
+
+    def test_mcp_config_discovery_redacts_all_secrets(self) -> None:
+        from tokxray.mcp_audit import audit_mcp_targets
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td) / "home"
+            fake_cwd = Path(td) / "proj"
+            (fake_home / ".codex").mkdir(parents=True)
+            fake_cwd.mkdir(parents=True)
+
+            secret_tok = "SECRET_SHOULD_NEVER_LEAK_998877"
+            secret_hdr = "Bearer TOP_SECRET_HEADER_554433"
+            (fake_home / ".claude.json").write_text(
+                json.dumps(
+                    {
+                        "mcpServers": {
+                            "github": {
+                                "command": "npx",
+                                "args": ["-y", "@modelcontextprotocol/server-github"],
+                                "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": secret_tok},
+                            },
+                            "disabled-srv": {"disabled": True, "command": "noop"},
+                        },
+                        "projects": {
+                            "/tmp/demo": {
+                                "mcpServers": {
+                                    "custom-internal": {
+                                        "url": "https://internal.example.invalid/mcp",
+                                        "headers": {"Authorization": secret_hdr},
+                                    }
+                                }
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (fake_home / ".codex" / "config.toml").write_text(
+                '[mcp_servers.playwright]\ncommand = "npx"\n[mcp_servers.playwright.env]\nAPI_KEY = "' + secret_tok + '"\n',
+                encoding="utf-8",
+            )
+            (fake_cwd / ".mcp.json").write_text(
+                json.dumps({"mcpServers": {"postgres": {"command": "uvx", "args": ["mcp-server-postgres"]}}}),
+                encoding="utf-8",
+            )
+
+            rep = audit_mcp_targets([], cwd=fake_cwd, home=fake_home)
+            self.assertEqual(rep.mode, "config")
+            names = {s.name for s in rep.servers}
+            self.assertEqual(names, {"github", "custom-internal", "playwright", "postgres"})
+            self.assertNotIn("disabled-srv", names)
+            serialized = json.dumps(rep.to_dict())
+            self.assertNotIn(secret_tok, serialized)
+            self.assertNotIn(secret_hdr, serialized)
+            self.assertNotIn("internal.example.invalid", serialized)
+            self.assertGreater(rep.total_tokens, 30000)
+
+    def test_mcp_demo_and_stdin_openai_tools(self) -> None:
+        p_demo = subprocess.run(
+            [sys.executable, "-m", "tokxray", "mcp", "--demo", "--markdown"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(p_demo.returncode, 0, msg=p_demo.stderr)
+        self.assertIn("github_create_or_update_pull_request_review", p_demo.stdout)
+
+        openai_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "query_sql",
+                    "description": "Execute read-only SQL query.",
+                    "parameters": {"type": "object", "properties": {"sql": {"type": "string"}}},
+                },
+            }
+        ]
+        p_in = subprocess.run(
+            [sys.executable, "-m", "tokxray", "mcp", "-", "--json"],
+            input=json.dumps(openai_tools),
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(p_in.returncode, 0, msg=p_in.stderr)
+        self.assertEqual(json.loads(p_in.stdout)["mcp"]["tools"][0]["name"], "query_sql")
+
 
 if __name__ == "__main__":
     unittest.main()

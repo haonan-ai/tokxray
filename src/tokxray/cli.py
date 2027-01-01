@@ -11,6 +11,7 @@ from tokxray import __version__
 from tokxray.analyzer import SessionReport, analyze_session, compare_sessions, simulate_economics, whatif_matrix
 from tokxray.demo import generate_demo_sessions
 from tokxray.html_report import render_html_report
+from tokxray.mcp_audit import McpAuditReport, audit_mcp_targets, audit_mcp_tools, build_demo_mcp_tools
 from tokxray.parser import discover_jsonl_files, parse_jsonl_file, parse_jsonl_lines
 from tokxray.pricing import RATE_CATALOG, resolve_rate
 from tokxray.webui import serve_ui
@@ -136,6 +137,56 @@ def _run_analysis(files: list[Path], args: argparse.Namespace) -> int:
     return 0 if all(r.gate_passed for r in reports) else 2
 
 
+def _print_mcp_report_text(rep: McpAuditReport) -> None:
+    status = "PASS" if rep.gate_passed else "FAIL"
+    print(
+        f"=== tokxray mcp v{__version__} [{status}] ({rep.mode}) · rate={rep.rate_name} · "
+        f"servers={rep.total_servers} · tools={rep.total_tools} · idle_tax={rep.total_tokens:,} tok "
+        f"({rep.window_pct:.1f}% of {rep.context_window // 1000}k) ==="
+    )
+    print(
+        f"  economics: {rep.turns} turns ({rep.cache_breaks} breaks) -> {rep.session_tokens_billed:,} billed tok "
+        f"(${rep.session_cost_usd:.3f}/session | ${rep.monthly_cost_usd:.2f}/mo @ {rep.monthly_sessions}x | "
+        f"lazy/CLI saves ~${rep.monthly_savings_usd:.2f}/mo)"
+    )
+    if rep.mode == "schema" and rep.tools:
+        print("\n  Top tool schemas:")
+        for idx, t in enumerate(rep.tools[:12], 1):
+            print(
+                f"    {idx:2d}. {t.name:<46s} {t.tokens:6,d} tok ({t.share_pct:5.1f}%)  "
+                f"params={t.param_count:2d}  [{t.severity}]"
+            )
+    elif rep.servers:
+        print("\n  Discovered MCP servers (secrets/env redacted):")
+        for s in rep.servers:
+            print(
+                f"    - {s.name:<24s} ~{s.tokens:6,d} tok ({s.tool_count:2d} tools, {s.basis:<11s})  "
+                f"[{s.profile}]  src={s.source}"
+            )
+    for rec in rep.recommendations:
+        print(f"  -> {rec}")
+    for gf in rep.gate_failures:
+        print(f"  !! GATE: {gf}")
+
+
+def _print_mcp_report_markdown(rep: McpAuditReport) -> None:
+    if rep.mode == "schema":
+        print("| # | Tool | Est. Tokens | Share | Params | Status |")
+        print("| ---: | :--- | ---: | ---: | ---: | :--- |")
+        for idx, t in enumerate(rep.tools[:15], 1):
+            print(f"| {idx} | `{t.name}` | {t.tokens:,} | {t.share_pct:.1f}% | {t.param_count} | `{t.severity}` |")
+    else:
+        print("| Server | Profile | Est. Tools | Est. Tokens | Basis | Source |")
+        print("| :--- | :--- | ---: | ---: | :--- | :--- |")
+        for s in rep.servers:
+            print(f"| `{s.name}` | {s.profile} | {s.tool_count} | {s.tokens:,} | `{s.basis}` | `{s.source}` |")
+    print(
+        f"\n**Summary**: `{rep.total_tokens:,}` idle tokens ({rep.window_pct:.1f}% of {rep.context_window // 1000}k) · "
+        f"`${rep.session_cost_usd:.3f}`/session · `${rep.monthly_cost_usd:.2f}`/mo · "
+        f"lazy/CLI saves `~${rep.monthly_savings_usd:.2f}`/mo."
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tokxray",
@@ -198,6 +249,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui.add_argument("--limit", type=int, default=20, help="Max sessions to load (default: 20).")
     p_ui.add_argument("--no-open", action="store_true", help="Do not auto-open browser tab.")
     _add_pricing_args(p_ui)
+
+    p_mcp = sub.add_parser("mcp", help="Audit MCP tool-schema context tax (tools.json or local MCP client configs).")
+    p_mcp.add_argument("paths", nargs="*", help="Path(s) to tools.json, MCP config JSON/TOML, or '-' for stdin (auto-discovers local configs if omitted).")
+    p_mcp.add_argument("--demo", action="store_true", help="Audit a built-in realistic bloated tools.json demo.")
+    p_mcp.add_argument("--window", type=int, default=200_000, help="Context window tokens (default: 200000).")
+    p_mcp.add_argument("--turns", type=int, default=30, help="Average turns per session N (default: 30).")
+    p_mcp.add_argument("--cache-breaks", type=int, default=2, help="Prompt-cache invalidations per session (default: 2).")
+    p_mcp.add_argument("--sessions", type=int, default=220, help="Monthly sessions for bill projection (default: 220).")
+    p_mcp.add_argument("--max-tokens", type=int, default=None, help="CI gate: exit 2 if idle MCP schema tokens exceed limit.")
+    p_mcp.add_argument("--json", action="store_true", help="Emit structured JSON.")
+    p_mcp.add_argument("--markdown", action="store_true", help="Emit Markdown table.")
+    p_mcp.add_argument("--show-paths", action="store_true", help="Include raw local config paths.")
+    _add_pricing_args(p_mcp)
     return parser
 
 
@@ -376,6 +440,70 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             if tmp_ctx is not None:
                 tmp_ctx.cleanup()
+
+    if args.cmd == "mcp":
+        if args.demo:
+            rep = audit_mcp_tools(
+                build_demo_mcp_tools(),
+                preset=args.preset,
+                in_price=args.in_price,
+                cache_price=args.cache_price,
+                cache_write_price=args.cache_write_price,
+                out_price=args.out_price,
+                context_window=args.window,
+                turns=args.turns,
+                cache_breaks=args.cache_breaks,
+                monthly_sessions=args.sessions,
+                max_tokens=args.max_tokens,
+            )
+        elif args.paths == ["-"]:
+            try:
+                raw_payload = json.loads(sys.stdin.read())
+            except Exception as exc:
+                print(f"Failed to parse JSON from stdin: {exc}", file=sys.stderr)
+                return 1
+            from tokxray.mcp_audit import _extract_tools_list
+
+            tlist = _extract_tools_list(raw_payload)
+            if not tlist:
+                print("Stdin JSON did not contain a valid MCP/OpenAI/Anthropic tools list.", file=sys.stderr)
+                return 1
+            rep = audit_mcp_tools(
+                tlist,
+                preset=args.preset,
+                in_price=args.in_price,
+                cache_price=args.cache_price,
+                cache_write_price=args.cache_write_price,
+                out_price=args.out_price,
+                context_window=args.window,
+                turns=args.turns,
+                cache_breaks=args.cache_breaks,
+                monthly_sessions=args.sessions,
+                max_tokens=args.max_tokens,
+            )
+        else:
+            targets = [Path(p).expanduser() for p in args.paths]
+            rep = audit_mcp_targets(
+                targets,
+                show_paths=getattr(args, "show_paths", False),
+                preset=args.preset,
+                in_price=args.in_price,
+                cache_price=args.cache_price,
+                cache_write_price=args.cache_write_price,
+                out_price=args.out_price,
+                context_window=args.window,
+                turns=args.turns,
+                cache_breaks=args.cache_breaks,
+                monthly_sessions=args.sessions,
+                max_tokens=args.max_tokens,
+            )
+        if args.json:
+            print(json.dumps({"version": __version__, "mcp": rep.to_dict()}, ensure_ascii=False, indent=2))
+        elif args.markdown:
+            _print_mcp_report_markdown(rep)
+        else:
+            _print_mcp_report_text(rep)
+        return 0 if rep.gate_passed else 2
 
     parser.print_help()
     return 0

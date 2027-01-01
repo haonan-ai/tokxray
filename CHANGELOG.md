@@ -2,6 +2,13 @@
 
 All notable changes to `tokxray` will be documented in this file.
 
+## [0.6.0] - 2027-01-01
+
+### Added
+- **Offline MCP Context-Tax Auditor (`tokxray mcp`)**: Zero-dependency, read-only audit for both exact `tools.json` schemas (MCP `tools/list`, OpenAI/Anthropic function arrays, and stdin `tokxray mcp -`) and auto-discovered local client MCP configs (`~/.claude.json`, `~/.claude/settings.json`, `~/.cursor/mcp.json`, `~/.codex/config.toml`, `~/.config/Code/User/mcp.json`, `.mcp.json`, etc.).
+- **Strict Secret Redaction**: Never reads, stores, or outputs `env` values, `headers`, API tokens, or private URLs from MCP client configs.
+- **CI Budget Gate (`--max-tokens`) & `--demo` Mode**: Quantifies idle context-window percentage, per-session & monthly repeated billing across pricing tiers, lazy/CLI savings, and exits `2` when schema bloat exceeds `--max-tokens` (16/16 tests pass).
+
 ## [0.5.1] - 2026-12-31
 
 ### Fixed
