@@ -480,6 +480,79 @@ class TestTokxrayCore(unittest.TestCase):
             self.assertNotIn("internal.example.invalid", serialized)
             self.assertGreater(rep.total_tokens, 30000)
 
+    def test_mcp_profile_overrides_for_json_and_codex(self) -> None:
+        from tokxray.mcp_audit import audit_mcp_targets
+
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            profiles = home / ".config" / "tokxray" / "mcp-profiles.json"
+            profiles.parent.mkdir(parents=True)
+            profiles.write_text(json.dumps({
+                "team": {"tools": 3, "tokens": 600},
+                "TEAM-GITHUB": {"tools": 5, "tokens": 910},
+            }), encoding="utf-8")
+            (home / ".mcp.json").write_text('{"mcpServers":{"team-github-prod":{}}}', encoding="utf-8")
+            (home / ".codex").mkdir()
+            (home / ".codex" / "config.toml").write_text("[mcp_servers.my-team]\n", encoding="utf-8")
+
+            report = audit_mcp_targets([], home=home, cwd=home, max_tokens=1509)
+            self.assertEqual(
+                [(s.name, s.tool_count, s.tokens, s.basis) for s in report.servers],
+                [("team-github-prod", 5, 910, "user_override"), ("my-team", 3, 600, "user_override")],
+            )
+            self.assertEqual((report.total_tools, report.total_tokens), (8, 1510))
+            self.assertFalse(report.gate_passed)
+
+    def test_mcp_profiles_ignore_bad_entries_and_match_only_server_names(self) -> None:
+        from tokxray.mcp_audit import audit_mcp_targets
+
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            profiles = home / ".config" / "tokxray" / "mcp-profiles.json"
+            profiles.parent.mkdir(parents=True)
+            profiles.write_text(json.dumps({
+                " ": {"tools": 1, "tokens": 1},
+                "bad-bool": {"tools": True, "tokens": 10},
+                "bad-type": {"tools": 4, "tokens": "50"},
+                "bad-count": {"tools": -1, "tokens": 10},
+                "bad-large": {"tools": 2, "tokens": 10**400},
+                "bad-empty": {},
+                "bad-list": [2, 3],
+                "private-marker": {"tools": 10, "tokens": 999},
+                "valid": {"tools": 7, "tokens": 550},
+            }), encoding="utf-8")
+            config = home / "client.json"
+            servers = {f"bad-{kind}": {} for kind in ("bool", "type", "count", "large", "empty", "list")}
+            servers["valid"] = {}
+            servers["neutral"] = {
+                "command": "private-marker",
+                "args": ["private-marker"],
+                "env": {"KEY": "private-marker"},
+                "headers": {"X-Test": "private-marker"},
+            }
+            config.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+            report = audit_mcp_targets([config], home=home)
+            counts = {s.name: (s.tool_count, s.tokens) for s in report.servers}
+            self.assertEqual(counts.pop("valid"), (7, 550))
+            self.assertEqual(counts, {name: (8, 3500) for name in servers if name != "valid"})
+            self.assertNotIn("private-marker", json.dumps(report.to_dict()))
+
+    def test_mcp_missing_or_malformed_profiles_keep_catalog_estimates(self) -> None:
+        from tokxray.mcp_audit import audit_mcp_targets
+
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            profiles = home / ".config" / "tokxray" / "mcp-profiles.json"
+            profiles.parent.mkdir(parents=True)
+            config = home / "client.json"
+            config.write_text('{"servers":{"github":{}}}', encoding="utf-8")
+            for content in (None, b"{", b"[]", b"null", b"\xff", b"[" * 2000 + b"]" * 2000):
+                with self.subTest(size=len(content) if content else 0):
+                    if content is not None:
+                        profiles.write_bytes(content)
+                    report = audit_mcp_targets([config], home=home)
+                    self.assertEqual((report.servers[0].basis, report.total_tokens), ("catalog_ref", 18500))
+
     def test_mcp_demo_and_stdin_openai_tools(self) -> None:
         p_demo = subprocess.run(
             [sys.executable, "-m", "tokxray", "mcp", "--demo", "--markdown"],

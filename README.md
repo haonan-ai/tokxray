@@ -52,6 +52,25 @@ uvx tokxray ui ./logs
 uvx tokxray xray ./logs --budget 2.00 --min-cache-hit 80
 ```
 
+## Custom MCP estimates
+
+If you know the size of an internal server, add its estimates to `~/.config/tokxray/mcp-profiles.json`:
+
+```json
+{
+  "team": {"tools": 3, "tokens": 600},
+  "team-github": {"tools": 5, "tokens": 910}
+}
+```
+
+`tokxray mcp` matches these keys against server names only, ignoring case. The longest substring wins, so
+`team-github-prod` uses 5 tools and 910 tokens instead of the built-in GitHub estimate. The report marks
+these estimates as `user_override`. They count toward `--max-tokens` but never replace measurements from a
+`tools.json` schema.
+
+Use positive integers for both counts. Missing or malformed files and invalid entries are ignored.
+Unmatched servers keep their built-in estimates or the default of 8 tools and 3,500 tokens.
+
 ## Local Stress Benchmark
 
 Measured on a standard Ubuntu 24.04 x86_64 workstation (Python 3.12, pure stdlib, zero external dependencies) against a **15,000-line / 2.84 MB** streaming JSONL trace (**10,000 unique turns + 5,000 duplicate streaming chunks**, 40 cache breaks):
