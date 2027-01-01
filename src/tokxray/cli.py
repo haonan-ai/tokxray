@@ -435,7 +435,12 @@ def main(argv: list[str] | None = None) -> int:
             if not pairs:
                 print("No valid JSONL sessions found. Try `tokxray ui --demo`.", file=sys.stderr)
                 return 1
-            serve_ui(pairs, port=args.port, open_browser=not args.no_open)
+            mcp_rep = (
+                audit_mcp_tools(build_demo_mcp_tools(), preset=args.preset)
+                if args.demo
+                else audit_mcp_targets([], preset=args.preset)
+            )
+            serve_ui(pairs, mcp_report=mcp_rep, port=args.port, open_browser=not args.no_open)
             return 0
         finally:
             if tmp_ctx is not None:

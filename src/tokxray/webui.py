@@ -9,6 +9,7 @@ from typing import Any
 
 from tokxray import __version__
 from tokxray.analyzer import SessionReport, whatif_matrix
+from tokxray.mcp_audit import McpAuditReport
 from tokxray.parser import ParsedSession
 from tokxray.pricing import RATE_CATALOG
 
@@ -22,6 +23,7 @@ _UI_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='15' font-weight='bold' fill='white' font-family='monospace'%3ETX%3C/text%3E%3C/svg%3E">
 <title>tokxray ui — Local Coding Agent Token X-Ray</title>
 <style>
   :root {
@@ -79,6 +81,7 @@ _UI_HTML = r"""<!DOCTYPE html>
       <button id="btn-curr" type="button">USD ($)</button>
       <button class="tab-btn active" data-tab="xray" type="button">Session X-Ray</button>
       <button class="tab-btn" data-tab="whatif" type="button">What-If Tiers</button>
+      <button class="tab-btn" data-tab="mcp" type="button">MCP Context Tax</button>
     </div>
   </header>
 
@@ -109,6 +112,15 @@ _UI_HTML = r"""<!DOCTYPE html>
     <div class="card">
       <h2>What-If Multi-Provider Cost Matrix (Same Real Token Trace Re-Priced)</h2>
       <table><thead><tr><th>Pricing Tier</th><th>Actual Cost</th><th>If Cache Fixed</th><th>Cache-Break Penalty</th><th>Reasoning Cost</th><th>Monthly (220×)</th></tr></thead><tbody id="wi-body"></tbody></table>
+    </div>
+  </section>
+
+  <section id="view-mcp" style="display:none;">
+    <div class="card">
+      <h2>MCP Tool-Schema Idle Context Tax (Zero Secrets Read · Re-Priced by Selected Tier)</h2>
+      <div class="kpis" id="mcp-kpis"></div>
+      <table><thead><tr id="mcp-thead"><th>Item</th><th>Est. Tokens</th><th>Details</th><th>Status</th></tr></thead><tbody id="mcp-body"></tbody></table>
+      <ul id="mcp-recs" style="margin-top:12px;"></ul>
     </div>
   </section>
 </div>
@@ -191,6 +203,40 @@ function render() {
   document.getElementById("wi-body").innerHTML = s.whatif.map(r =>
     `<tr><td><code>${r.preset}</code></td><td class="num"><b>${fmtM(r.total_cost_usd)}</b></td><td class="num">${fmtM(r.cache_fixed_cost_usd)}</td><td class="num">${fmtM(r.cache_break_penalty_usd)}</td><td class="num">${fmtM(r.reasoning_cost_usd)}</td><td class="num">${fmtM(r.monthly_220x_usd)}</td></tr>`
   ).join("");
+
+  if (DATA.mcp) {
+    const m = DATA.mcp;
+    const uncached = Math.min(m.turns, 1 + m.cache_breaks);
+    const cached = Math.max(0, m.turns - uncached);
+    const sessCost = (m.total_tokens * uncached / 1e6) * rate.input_per_m + (m.total_tokens * cached / 1e6) * rate.cache_read_per_m;
+    const monCost = sessCost * m.monthly_sessions;
+    const lazyTok = Math.min(m.total_tokens, 1200);
+    const lazyMon = ((lazyTok * uncached / 1e6) * rate.input_per_m + (lazyTok * cached / 1e6) * rate.cache_read_per_m) * m.monthly_sessions;
+    const monSave = Math.max(0, monCost - lazyMon);
+    document.getElementById("mcp-kpis").innerHTML = [
+      ["Idle MCP Schema Tax", fmtT(m.total_tokens) + " tok (" + m.window_pct.toFixed(1) + "%)"],
+      ["MCP Session Cost (" + tierKey + ")", fmtM(sessCost)],
+      ["Monthly MCP Bill (" + m.monthly_sessions + "×)", fmtM(monCost)],
+      ["Lazy/CLI Monthly Savings", fmtM(monSave)],
+    ].map(([l, v]) => `<div class="kpi"><div class="lbl">${l}</div><div class="val">${v}</div></div>`).join("");
+
+    if (m.mode === "schema" && m.tools && m.tools.length) {
+      document.getElementById("mcp-thead").innerHTML = "<th>Tool</th><th>Est. Tokens</th><th>Share / Params</th><th>Severity</th>";
+      document.getElementById("mcp-body").innerHTML = m.tools.slice(0, 15).map(t => {
+        const cls = t.severity === "heavy" ? "bad" : (t.severity === "moderate" ? "warn" : "good");
+        return `<tr><td><code>${t.name}</code></td><td class="num"><b>${fmtT(t.tokens)}</b></td><td class="num">${t.share_pct.toFixed(1)}% · ${t.param_count} params</td><td><span class="tag ${cls}">${t.severity}</span></td></tr>`;
+      }).join("");
+    } else if (m.servers && m.servers.length) {
+      document.getElementById("mcp-thead").innerHTML = "<th>Server</th><th>Est. Tokens</th><th>Profile / Tools</th><th>Source</th>";
+      document.getElementById("mcp-body").innerHTML = m.servers.map(sv => {
+        const cls = sv.tokens >= 8000 ? "bad" : (sv.tokens >= 4000 ? "warn" : "good");
+        return `<tr><td><code>${sv.name}</code></td><td class="num"><b>${fmtT(sv.tokens)}</b></td><td>${sv.profile} (${sv.tool_count} tools)</td><td><span class="tag ${cls}">${sv.source}</span></td></tr>`;
+      }).join("");
+    } else {
+      document.getElementById("mcp-body").innerHTML = '<tr><td colspan="4">No active MCP servers detected in local configs (try <code>tokxray mcp ./tools.json</code> or <code>--demo</code>).</td></tr>';
+    }
+    document.getElementById("mcp-recs").innerHTML = (m.recommendations || []).map(r => `<li>${r}</li>`).join("");
+  }
 }
 
 document.querySelectorAll(".tab-btn").forEach(btn => {
@@ -200,6 +246,7 @@ document.querySelectorAll(".tab-btn").forEach(btn => {
     curTab = btn.dataset.tab;
     document.getElementById("view-xray").style.display = curTab === "xray" ? "block" : "none";
     document.getElementById("view-whatif").style.display = curTab === "whatif" ? "block" : "none";
+    document.getElementById("view-mcp").style.display = curTab === "mcp" ? "block" : "none";
   });
 });
 document.getElementById("btn-curr").addEventListener("click", () => {
@@ -224,8 +271,12 @@ fetch("/api/data").then(r => r.json()).then(d => {
 """
 
 
-def build_ui_payload(pairs: list[tuple[ParsedSession, SessionReport]]) -> dict[str, Any]:
-    """Serialize session reports + multi-tier What-If matrices for `/api/data`."""
+def build_ui_payload(
+    pairs: list[tuple[ParsedSession, SessionReport]],
+    *,
+    mcp_report: McpAuditReport | None = None,
+) -> dict[str, Any]:
+    """Serialize session reports + multi-tier What-If matrices + optional MCP audit for `/api/data`."""
     return {
         "version": __version__,
         "rates": {
@@ -242,12 +293,19 @@ def build_ui_payload(pairs: list[tuple[ParsedSession, SessionReport]]) -> dict[s
             {"report": rep.to_dict(), "whatif": whatif_matrix(sess)}
             for sess, rep in pairs
         ],
+        "mcp": mcp_report.to_dict() if mcp_report is not None else None,
     }
 
 
-def serve_ui(pairs: list[tuple[ParsedSession, SessionReport]], *, port: int = 8765, open_browser: bool = True) -> None:
+def serve_ui(
+    pairs: list[tuple[ParsedSession, SessionReport]],
+    *,
+    mcp_report: McpAuditReport | None = None,
+    port: int = 8765,
+    open_browser: bool = True,
+) -> None:
     """Start loopback-only strict-CSP HTTP server serving the interactive tokxray dashboard."""
-    payload_bytes = json.dumps(build_ui_payload(pairs), ensure_ascii=False).encode("utf-8")
+    payload_bytes = json.dumps(build_ui_payload(pairs, mcp_report=mcp_report), ensure_ascii=False).encode("utf-8")
     html_bytes = _UI_HTML.encode("utf-8")
 
     class Handler(BaseHTTPRequestHandler):
@@ -269,6 +327,9 @@ def serve_ui(pairs: list[tuple[ParsedSession, SessionReport]], *, port: int = 87
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(payload_bytes)
+            elif self.path == "/favicon.ico":
+                self.send_response(204)
+                self.end_headers()
             else:
                 self.send_response(404)
                 self.end_headers()

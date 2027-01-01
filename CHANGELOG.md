@@ -2,6 +2,11 @@
 
 All notable changes to `tokxray` will be documented in this file.
 
+## [0.6.1] - 2027-01-01
+
+### Added
+- **Interactive `MCP Context Tax` tab in `tokxray ui`**: Displays live MCP schema/config audit KPIs, tier-synchronized monthly cost & lazy/CLI savings, and per-tool/server rankings inside the loopback-only strict-CSP dashboard (with inline SVG favicon and `/favicon.ico -> 204`).
+
 ## [0.6.0] - 2027-01-01
 
 ### Added
