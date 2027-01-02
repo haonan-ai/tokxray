@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -74,8 +75,42 @@ def _count_schema_params(schema: Any) -> int:
     return 0
 
 
-def _match_server_profile(server_name: str, hint_tokens: str) -> tuple[str, int, int, str]:
-    hay = f"{server_name} {hint_tokens}".lower()
+_ProfileOverrides = Sequence[tuple[str, int, int]]
+
+
+def _load_profile_overrides(home: Path) -> _ProfileOverrides:
+    """Read optional local estimates once per audit, most specific match first."""
+    path = home / ".config" / "tokxray" / "mcp-profiles.json"
+    try:
+        if not path.is_file():
+            return []
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        return []
+    if not isinstance(data, dict):
+        return []
+
+    overrides = []
+    for key, entry in data.items():
+        name = key.strip().casefold()
+        if not name or not isinstance(entry, dict):
+            continue
+        tools, tokens = entry.get("tools"), entry.get("tokens")
+        # Reject booleans and counts that could overflow cost calculations.
+        if type(tools) is int and type(tokens) is int and 0 < tools < 2**63 and 0 < tokens < 2**63:
+            overrides.append((name, tools, tokens))
+    return sorted(overrides, key=lambda item: len(item[0]), reverse=True)
+
+
+def _match_server_profile(
+    server_name: str, hint_tokens: str, overrides: _ProfileOverrides = ()
+) -> tuple[str, int, int, str]:
+    name = server_name.casefold()
+    for substring, tools, tokens in overrides:
+        if substring in name:
+            return "Local MCP profile", tools, tokens, "user_override"
+
+    hay = f"{_sanitize_name(server_name)} {hint_tokens}".lower()
     for keys, label, tools, toks in KNOWN_MCP_PROFILES:
         if any(k in hay for k in keys):
             return label, tools, toks, "catalog_ref"
@@ -107,7 +142,7 @@ class ServerTax:
     source: str
     tool_count: int
     tokens: int
-    basis: str  # "catalog_ref" | "estimated"
+    basis: str  # "user_override" | "catalog_ref" | "estimated"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -224,7 +259,9 @@ def _extract_tools_list(payload: Any) -> list[dict[str, Any]] | None:
     return normalized if normalized else None
 
 
-def _extract_config_servers(payload: Any, source_label: str) -> list[ServerTax]:
+def _extract_config_servers(
+    payload: Any, source_label: str, overrides: _ProfileOverrides = ()
+) -> list[ServerTax]:
     """Extract sanitized MCP server entries from a JSON client config without reading secrets."""
     if not isinstance(payload, dict):
         return []
@@ -260,7 +297,7 @@ def _extract_config_servers(payload: Any, source_label: str) -> list[ServerTax]:
                 for a in args[:6]:
                     if isinstance(a, str) and not a.startswith("-") and "://" not in a and "=" not in a:
                         hint_parts.append(a[:64])
-            profile, tools_n, toks, basis = _match_server_profile(sname, " ".join(hint_parts))
+            profile, tools_n, toks, basis = _match_server_profile(raw_name, " ".join(hint_parts), overrides)
             servers.append(
                 ServerTax(
                     name=sname,
@@ -274,7 +311,9 @@ def _extract_config_servers(payload: Any, source_label: str) -> list[ServerTax]:
     return servers
 
 
-def _extract_codex_toml_servers(text: str, source_label: str) -> list[ServerTax]:
+def _extract_codex_toml_servers(
+    text: str, source_label: str, overrides: _ProfileOverrides = ()
+) -> list[ServerTax]:
     """Extract [mcp_servers.<name>] headers from ~/.codex/config.toml without reading secrets."""
     servers: list[ServerTax] = []
     seen: set[str] = set()
@@ -290,7 +329,7 @@ def _extract_codex_toml_servers(text: str, source_label: str) -> list[ServerTax]
         if sname.lower() in seen:
             continue
         seen.add(sname.lower())
-        profile, tools_n, toks, basis = _match_server_profile(sname, sname)
+        profile, tools_n, toks, basis = _match_server_profile(raw_name, sname, overrides)
         servers.append(
             ServerTax(
                 name=sname,
@@ -542,6 +581,7 @@ def audit_mcp_targets(
         out_price=out_price,
     )
     servers: list[ServerTax] = []
+    overrides = _load_profile_overrides(home or Path.home())
     seen_pairs: set[tuple[str, str]] = set()
     for path, label in targets:
         try:
@@ -549,13 +589,13 @@ def audit_mcp_targets(
         except OSError:
             continue
         if path.suffix.lower() == ".toml":
-            found = _extract_codex_toml_servers(text, label)
+            found = _extract_codex_toml_servers(text, label, overrides)
         else:
             try:
                 payload = json.loads(text)
             except Exception:
                 continue
-            found = _extract_config_servers(payload, label)
+            found = _extract_config_servers(payload, label, overrides)
         for s in found:
             key = (s.source, s.name.lower())
             if key not in seen_pairs:
