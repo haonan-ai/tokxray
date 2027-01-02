@@ -84,6 +84,8 @@ Measured on a standard Ubuntu 24.04 x86_64 workstation (Python 3.12, pure stdlib
 | 8-Tier `whatif` Matrix | **118.8 ms** | 8 provider presets + cache-fixed counterfactual |
 | Strict-CSP Offline HTML Report | **~5 ms** | Compact ~25 KB (auto-bucketed `<= 160` SVG bars), **46.7 MB** peak RSS |
 | 4-Format Mixed Suite (`Claude` + `Codex` + `Cline` + `Gemini`, 6,000 raw records -> 3,500 deduped turns) | **95.1 ms** | End-to-end CLI `--json` across all 4 formats (`xray -` stdin 2,500 lines: **58.0 ms**) |
+| Full `v0.8.0` Export Pipeline (15,000 lines -> JSON + 10,001-row `--csv` + 31.9 KB HTML + `--github-summary`) | **157.4 ms** | Single-process CLI end-to-end (`1.06 MB` CSV + strict-CSP HTML + CI summary) |
+| `tokxray mcp` with 50 Custom Overrides (`~/.config/tokxray/mcp-profiles.json`, 12 servers + `--github-summary`) | **42.1 ms** | 12/12 `user_override` matches, zero secret leakage (`env`/`headers` ignored) |
 
 Or install cleanly with `pip`:
 
