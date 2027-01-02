@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -53,6 +56,119 @@ def _print_reports_markdown(reports: list[SessionReport]) -> None:
             f"| `{r.session_id}` | `{r.model}` | {r.turn_count} | {r.amplification_ratio:.1f}× | "
             f"{r.avg_cache_hit_rate * 100:.1f}% | {r.cache_break_count} | ${r.total_cost_usd:.3f} | ${r.estimated_savings_usd:.3f} |"
         )
+
+
+def _render_reports_csv(reports: list[SessionReport]) -> str:
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(
+        [
+            "session_id",
+            "model",
+            "turn",
+            "event",
+            "input_total",
+            "cache_read",
+            "cache_write",
+            "uncached_input",
+            "output_tokens",
+            "reasoning_tokens",
+            "delta_input",
+            "cache_hit_pct",
+            "is_cache_break",
+            "amplified_tokens",
+            "cost_usd",
+        ]
+    )
+    for rep in reports:
+        for t in rep.turns:
+            writer.writerow(
+                [
+                    rep.session_id,
+                    rep.model,
+                    t.turn,
+                    t.event,
+                    t.input_total,
+                    t.cache_read,
+                    t.cache_write,
+                    t.uncached_input,
+                    t.output_tokens,
+                    t.reasoning_tokens,
+                    t.delta_input,
+                    f"{t.cache_hit_rate * 100:.2f}",
+                    "1" if t.is_cache_break else "0",
+                    t.amplified_tokens,
+                    f"{t.cost_usd:.6f}",
+                ]
+            )
+    return buf.getvalue()
+
+
+def _render_reports_github_summary(reports: list[SessionReport]) -> str:
+    passed = all(r.gate_passed for r in reports)
+    tot_cost = sum(r.total_cost_usd for r in reports)
+    tot_save = sum(r.estimated_savings_usd for r in reports)
+    tot_brk = sum(r.cache_break_count for r in reports)
+    badge = "PASS" if passed else "FAIL"
+    lines = [
+        f"## tokxray v{__version__} Token Economics Report — **{badge}**",
+        "",
+        f"- **Sessions**: `{len(reports)}` · **Total Cost**: `${tot_cost:.3f}` · **Cache Breaks**: `{tot_brk}` · **Est. Savings**: `${tot_save:.3f}`",
+        "",
+        "| Session | Model | Turns | O(N²) Amp | Cache Hit | Breaks | Cost | Gate |",
+        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :---: |",
+    ]
+    for r in reports:
+        g = "PASS" if r.gate_passed else "FAIL"
+        lines.append(
+            f"| `{r.session_id}` | `{r.model}` | {r.turn_count} | {r.amplification_ratio:.1f}× | "
+            f"{r.avg_cache_hit_rate * 100:.1f}% | {r.cache_break_count} | `${r.total_cost_usd:.3f}` | `{g}` |"
+        )
+    failures = [f"- `{r.session_id}`: {gf}" for r in reports for gf in r.gate_failures]
+    if failures:
+        lines.extend(["", "### Budget / Cache Gate Failures", *failures])
+    return "\n".join(lines) + "\n"
+
+
+def _render_mcp_github_summary(rep: McpAuditReport) -> str:
+    badge = "PASS" if rep.gate_passed else "FAIL"
+    lines = [
+        f"## tokxray mcp v{__version__} Context Tax Audit — **{badge}**",
+        "",
+        (
+            f"- **Idle Tax**: `{rep.total_tokens:,}` tok (`{rep.window_pct:.1f}%` of `{rep.context_window // 1000}k`) · "
+            f"**Tools**: `{rep.total_tools}` · **Est. Monthly**: `${rep.monthly_cost_usd:.2f}` · "
+            f"**Lazy/CLI Savings**: `~${rep.monthly_savings_usd:.2f}/mo`"
+        ),
+        "",
+    ]
+    if rep.mode == "schema" and rep.tools:
+        lines.extend(["| # | Tool | Est. Tokens | Share | Params | Status |", "| ---: | :--- | ---: | ---: | ---: | :--- |"])
+        for idx, t in enumerate(rep.tools[:10], 1):
+            lines.append(f"| {idx} | `{t.name}` | {t.tokens:,} | {t.share_pct:.1f}% | {t.param_count} | `{t.severity}` |")
+    elif rep.servers:
+        lines.extend(["| Server | Profile | Est. Tools | Est. Tokens | Basis | Source |", "| :--- | :--- | ---: | ---: | :--- | :--- |"])
+        for s in rep.servers[:12]:
+            lines.append(f"| `{s.name}` | {s.profile} | {s.tool_count} | {s.tokens:,} | `{s.basis}` | `{s.source}` |")
+    if rep.gate_failures:
+        lines.extend(["", "### MCP Gate Failures", *(f"- {gf}" for gf in rep.gate_failures)])
+    return "\n".join(lines) + "\n"
+
+
+def _emit_github_summary(md: str, target: str) -> None:
+    if target == "AUTO":
+        env_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+        if env_path:
+            out = Path(env_path)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with out.open("a", encoding="utf-8") as fh:
+                fh.write("\n" + md)
+            return
+        print(md, end="")
+        return
+    out = Path(target)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(md, encoding="utf-8")
 
 
 def _add_pricing_args(parser: argparse.ArgumentParser) -> None:
@@ -123,16 +239,30 @@ def _run_analysis(files: list[Path], args: argparse.Namespace) -> int:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(render_html_report(reports), encoding="utf-8")
 
-    if getattr(args, "json", False):
+    csv_out = getattr(args, "csv", None)
+    if csv_out and csv_out != "-":
+        cpath = Path(csv_out)
+        cpath.parent.mkdir(parents=True, exist_ok=True)
+        cpath.write_text(_render_reports_csv(reports), encoding="utf-8")
+
+    gh_sum = getattr(args, "github_summary", None)
+    if gh_sum is not None:
+        _emit_github_summary(_render_reports_github_summary(reports), gh_sum)
+
+    if csv_out == "-":
+        print(_render_reports_csv(reports), end="")
+    elif getattr(args, "json", False):
         print(json.dumps({"version": __version__, "sessions": [r.to_dict() for r in reports]}, ensure_ascii=False, indent=2))
     elif getattr(args, "markdown", False):
         _print_reports_markdown(reports)
     elif getattr(args, "daily", False):
         _print_daily_rollup(reports_with_day)
-    else:
+    elif gh_sum is None or gh_sum != "AUTO" or os.environ.get("GITHUB_STEP_SUMMARY", "").strip():
         _print_reports_text(reports)
         if html_out:
             print(f"\nWrote offline HTML X-Ray report: {html_out}")
+        if csv_out:
+            print(f"Wrote per-turn CSV telemetry: {csv_out}")
 
     return 0 if all(r.gate_passed for r in reports) else 2
 
@@ -204,6 +334,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_xray.add_argument("--budget", type=float, default=None, help="Fail with exit 2 if any session exceeds USD budget.")
     p_xray.add_argument("--min-cache-hit", type=float, default=None, help="Fail with exit 2 if cache hit %% is below threshold.")
     p_xray.add_argument("--html", type=str, default=None, help="Write standalone strict-CSP offline HTML X-Ray report.")
+    p_xray.add_argument("--csv", type=str, default=None, help="Export per-turn numeric telemetry to CSV file (or '-' for stdout).")
+    p_xray.add_argument("--github-summary", nargs="?", const="AUTO", default=None, help="Write GitHub Actions Step Summary Markdown (appends to $GITHUB_STEP_SUMMARY if set, or prints/writes path).")
     p_xray.add_argument("--json", action="store_true", help="Emit structured JSON.")
     p_xray.add_argument("--markdown", action="store_true", help="Emit Markdown summary table.")
     p_xray.add_argument("--show-paths", action="store_true", help="Include raw local file paths (redacted by default).")
@@ -260,6 +392,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_mcp.add_argument("--max-tokens", type=int, default=None, help="CI gate: exit 2 if idle MCP schema tokens exceed limit.")
     p_mcp.add_argument("--json", action="store_true", help="Emit structured JSON.")
     p_mcp.add_argument("--markdown", action="store_true", help="Emit Markdown table.")
+    p_mcp.add_argument("--github-summary", nargs="?", const="AUTO", default=None, help="Write GitHub Actions Step Summary Markdown (appends to $GITHUB_STEP_SUMMARY if set, or prints/writes path).")
     p_mcp.add_argument("--show-paths", action="store_true", help="Include raw local config paths.")
     _add_pricing_args(p_mcp)
     return parser
@@ -340,14 +473,24 @@ def main(argv: list[str] | None = None) -> int:
                 out_path = Path(html_out)
                 out_path.parent.mkdir(parents=True, exist_ok=True)
                 out_path.write_text(render_html_report([rep]), encoding="utf-8")
-            if getattr(args, "json", False):
+            csv_out = getattr(args, "csv", None)
+            if csv_out and csv_out != "-":
+                cpath = Path(csv_out)
+                cpath.parent.mkdir(parents=True, exist_ok=True)
+                cpath.write_text(_render_reports_csv([rep]), encoding="utf-8")
+            gh_sum = getattr(args, "github_summary", None)
+            if gh_sum is not None:
+                _emit_github_summary(_render_reports_github_summary([rep]), gh_sum)
+            if csv_out == "-":
+                print(_render_reports_csv([rep]), end="")
+            elif getattr(args, "json", False):
                 print(json.dumps({"version": __version__, "sessions": [rep.to_dict()]}, ensure_ascii=False, indent=2))
             elif getattr(args, "markdown", False):
                 _print_reports_markdown([rep])
             elif getattr(args, "daily", False):
                 today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
                 _print_daily_rollup([(today, rep)])
-            else:
+            elif gh_sum is None or gh_sum != "AUTO" or os.environ.get("GITHUB_STEP_SUMMARY", "").strip():
                 _print_reports_text([rep])
             return 0 if rep.gate_passed else 2
         targets = [Path(p).expanduser() for p in args.paths]
@@ -502,11 +645,14 @@ def main(argv: list[str] | None = None) -> int:
                 monthly_sessions=args.sessions,
                 max_tokens=args.max_tokens,
             )
+        gh_sum = getattr(args, "github_summary", None)
+        if gh_sum is not None:
+            _emit_github_summary(_render_mcp_github_summary(rep), gh_sum)
         if args.json:
             print(json.dumps({"version": __version__, "mcp": rep.to_dict()}, ensure_ascii=False, indent=2))
         elif args.markdown:
             _print_mcp_report_markdown(rep)
-        else:
+        elif gh_sum is None or gh_sum != "AUTO" or os.environ.get("GITHUB_STEP_SUMMARY", "").strip():
             _print_mcp_report_text(rep)
         return 0 if rep.gate_passed else 2
 

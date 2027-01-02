@@ -48,8 +48,10 @@ uvx tokxray mcp ./tools.json --max-tokens 15000            # exact tools.json we
 uvx tokxray ui --demo
 uvx tokxray ui ./logs
 
-# 8. CI / cost regression gate (exits 2 if budget exceeded or cache hit drops)
-uvx tokxray xray ./logs --budget 2.00 --min-cache-hit 80
+# 8. CI / cost regression gate & CSV / GitHub Step Summary export (exits 2 if budget exceeded or cache hit drops)
+uvx tokxray xray ./logs --budget 2.00 --min-cache-hit 80 --github-summary
+uvx tokxray xray ./logs --csv turns.csv
+uvx tokxray mcp ./tools.json --max-tokens 15000 --github-summary
 ```
 
 ## Custom MCP estimates

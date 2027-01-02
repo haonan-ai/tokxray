@@ -596,6 +596,72 @@ class TestTokxrayCore(unittest.TestCase):
         self.assertIsNotNone(payload["mcp"])
         self.assertEqual(payload["mcp"]["total_tools"], 5)
 
+    def test_xray_csv_and_github_step_summary_export(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            demo_dir = root / "demo"
+            csv_path = root / "turns.csv"
+            gh_sum = root / "step_summary.md"
+            p_demo = subprocess.run(
+                [sys.executable, "-m", "tokxray", "demo", "--out-dir", str(demo_dir), "--json"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(p_demo.returncode, 0, msg=p_demo.stderr)
+
+            env = {**os.environ, "GITHUB_STEP_SUMMARY": str(gh_sum)}
+            p_xray = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "tokxray",
+                    "xray",
+                    str(demo_dir),
+                    "--csv",
+                    str(csv_path),
+                    "--github-summary",
+                ],
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(p_xray.returncode, 0, msg=p_xray.stderr)
+            csv_lines = csv_path.read_text(encoding="utf-8").splitlines()
+            self.assertTrue(csv_lines[0].startswith("session_id,model,turn,"))
+            self.assertGreater(len(csv_lines), 10)
+            sum_txt = gh_sum.read_text(encoding="utf-8")
+            self.assertIn("Token Economics Report", sum_txt)
+            self.assertIn("PASS", sum_txt)
+
+            # Also verify `tokxray mcp --demo --github-summary` appends cleanly and honors --max-tokens gate
+            p_mcp = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "tokxray",
+                    "mcp",
+                    "--demo",
+                    "--max-tokens",
+                    "500",
+                    "--github-summary",
+                ],
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(p_mcp.returncode, 2)
+            sum_txt2 = gh_sum.read_text(encoding="utf-8")
+            self.assertIn("Context Tax Audit", sum_txt2)
+            self.assertIn("FAIL", sum_txt2)
+
 
 if __name__ == "__main__":
     unittest.main()

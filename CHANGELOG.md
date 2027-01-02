@@ -2,6 +2,12 @@
 
 All notable changes to `tokxray` will be documented in this file.
 
+## [0.8.0] - 2027-01-02
+
+### Added
+- **Per-turn CSV export (`tokxray xray --csv <file.csv | ->`)**: Exports strictly numeric per-turn token, cache-hit, cache-break, amplification, and cost telemetry directly to CSV files or stdout for DuckDB/Pandas/spreadsheet analysis.
+- **GitHub Actions Step Summary output (`--github-summary [PATH]`)**: Available on both `tokxray xray` and `tokxray mcp`; automatically appends formatted Markdown tables & budget/MCP gate status to `$GITHUB_STEP_SUMMARY` in CI (or writes to a file / stdout locally).
+
 ## [0.7.0] - 2027-01-02
 
 ### Added
