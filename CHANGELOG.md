@@ -2,6 +2,12 @@
 
 All notable changes to `tokxray` will be documented in this file.
 
+## [0.7.0] - 2027-01-02
+
+### Added
+- **Local MCP Server Token Overrides (`~/.config/tokxray/mcp-profiles.json`)** (contributed by `@ggtom1` in PR #4, closes #1): Allows defining custom tool & token estimates per internal MCP server name (longest case-insensitive substring match against server name only, strict validation against booleans/overflows/malformed JSON, marked as `user_override` without overriding exact `tools.json` measurements).
+- **`tokxray ui` override badge**: Highlights `user_override` entries inside the `MCP Context Tax` tab.
+
 ## [0.6.1] - 2027-01-01
 
 ### Added

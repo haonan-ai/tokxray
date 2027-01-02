@@ -230,7 +230,8 @@ function render() {
       document.getElementById("mcp-thead").innerHTML = "<th>Server</th><th>Est. Tokens</th><th>Profile / Tools</th><th>Source</th>";
       document.getElementById("mcp-body").innerHTML = m.servers.map(sv => {
         const cls = sv.tokens >= 8000 ? "bad" : (sv.tokens >= 4000 ? "warn" : "good");
-        return `<tr><td><code>${sv.name}</code></td><td class="num"><b>${fmtT(sv.tokens)}</b></td><td>${sv.profile} (${sv.tool_count} tools)</td><td><span class="tag ${cls}">${sv.source}</span></td></tr>`;
+        const basisTag = sv.basis === "user_override" ? ' <span class="tag good">override</span>' : "";
+        return `<tr><td><code>${sv.name}</code></td><td class="num"><b>${fmtT(sv.tokens)}</b></td><td>${sv.profile} (${sv.tool_count} tools)${basisTag}</td><td><span class="tag ${cls}">${sv.source}</span></td></tr>`;
       }).join("");
     } else {
       document.getElementById("mcp-body").innerHTML = '<tr><td colspan="4">No active MCP servers detected in local configs (try <code>tokxray mcp ./tools.json</code> or <code>--demo</code>).</td></tr>';

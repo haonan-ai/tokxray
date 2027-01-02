@@ -586,12 +586,13 @@ class TestTokxrayCore(unittest.TestCase):
         self.assertEqual(json.loads(p_in.stdout)["mcp"]["tools"][0]["name"], "query_sql")
 
     def test_webui_payload_includes_mcp_report(self) -> None:
+        from tokxray import __version__
         from tokxray.mcp_audit import audit_mcp_tools, build_demo_mcp_tools
         from tokxray.webui import build_ui_payload
 
         mcp_rep = audit_mcp_tools(build_demo_mcp_tools())
         payload = build_ui_payload([], mcp_report=mcp_rep)
-        self.assertEqual(payload["version"], "0.6.1")
+        self.assertEqual(payload["version"], __version__)
         self.assertIsNotNone(payload["mcp"])
         self.assertEqual(payload["mcp"]["total_tools"], 5)
 
